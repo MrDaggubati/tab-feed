@@ -19,3 +19,10 @@ tabfeed-state.json
 reports/
 artifacts/
 .github/
+
+# Include the shared Tab Feed branding asset
+!extension/
+extension/*
+!extension/icons/
+extension/icons/*
+!extension/icons/tabfeed.svg
