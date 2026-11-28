@@ -137,10 +137,10 @@ class ServerTest(unittest.TestCase):
         resp = urllib.request.urlopen(f"{self.base}/feed.xml?token={TOKEN}")
         self.assertEqual(resp.headers["Access-Control-Allow-Origin"], "*")
 
-    def mark_read(self, urls, token=TOKEN, headers=None):
+    def mark_read(self, urls, token=TOKEN, headers=None, csrf=None):
         req = urllib.request.Request(
             f"{self.base}/read?token={token}",
-            data=urlencode({"url": urls}, doseq=True).encode(),
+            data=urlencode({"url": urls, "csrf": tabfeed.csrf_token() if csrf is None else csrf}, doseq=True).encode(),
             headers=headers or {}, method="POST")
         with urllib.request.urlopen(req) as response:
             return response.read().decode()
@@ -153,6 +153,25 @@ class ServerTest(unittest.TestCase):
         for value in ("Research (1)", "Video (1)", "One", "Two", "2 unread"):
             self.assertIn(value, body)
         self.assertEqual(self.get("/"), body)
+
+    def test_queue_layout_controls_and_escaped_group_filter(self):
+        self.push([tab("A long title", "https://a.test/1", group="Research & Notes")])
+        body = self.get("/queue")
+        for value in ("id='group-filter'", "id='sort-links'", "id='clear-filters'",
+                      "class='expand'", "aria-pressed='false'", "class='collapse-group'", "id='collapse-all'", "id='expand-all'", "href='queue.css'", "data-tone=", "value='Research &amp; Notes'", "class='link-title'", "data-tabfeed-revisit"):
+            self.assertIn(value, body)
+
+    def test_queue_stylesheet_is_local_and_public(self):
+        with urllib.request.urlopen(self.base + "/queue.css") as response:
+            self.assertEqual(response.headers.get_content_type(), "text/css")
+            css = response.read().decode()
+        for value in ("overflow-y:auto", "height: 24rem", "prefers-color-scheme: dark", "--group-accent"):
+            self.assertIn(value, css)
+        self.assertNotIn(TOKEN, css)
+        with urllib.request.urlopen(self.base + "/queue?token=" + TOKEN) as response:
+            self.assertIn("style-src 'self'", response.headers["Content-Security-Policy"])
+        self.assertEqual(tabfeed.group_tone("Other"), "slate")
+        self.assertEqual(tabfeed.group_tone("Research"), tabfeed.group_tone("research"))
 
     def test_read_survives_resync_and_reload(self):
         url = "https://a.test/1"
@@ -191,10 +210,31 @@ class ServerTest(unittest.TestCase):
         self.push([tab("<script>alert(1)</script>", "javascript:alert(1)", group="<img>"),
                    tab("Safe", "https://a.test/?x=1&y=2")])
         body = self.get("/queue")
-        self.assertNotIn("<script>", body)
+        self.assertNotIn("<script>alert(1)</script>", body)
         self.assertNotIn("<img>", body)
         self.assertNotIn("href='javascript:", body)
         self.assertIn("https://a.test/?x=1&amp;y=2", body)
+
+    def test_browser_null_origin_read_and_bulk(self):
+        urls = [f"https://a.test/{n}" for n in range(3)]
+        self.push([tab(str(n), url, group="Research") for n, url in enumerate(urls)])
+        body = self.get("/queue")
+        self.assertIn("Mark all as read", body)
+        self.assertIn("id='search'", body)
+        self.assertIn(tabfeed.csrf_token(), body)
+        self.mark_read(urls[:2], headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(self.get("/feed.xml").count("<item>"), 1)
+        self.mark_read(urls[2:], headers={"Origin": "https://proxy.test", "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(self.get("/feed.xml").count("<item>"), 0)
+
+    def test_missing_csrf_and_cross_site_rejected(self):
+        url = "https://a.test/1"
+        self.push([tab("One", url)])
+        for csrf, headers in [("", {"Origin": "null"}), ("wrong", {}), (None, {"Sec-Fetch-Site": "cross-site"})]:
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.mark_read([url], headers=headers, csrf=csrf)
+            self.assertEqual(cm.exception.code, 403)
+        self.assertIn("One", self.get("/queue"))
 
     def test_legacy_state_defaults_to_unread(self):
         with open(tabfeed.STATE_PATH, "w") as f:
