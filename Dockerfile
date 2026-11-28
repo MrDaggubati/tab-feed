@@ -1,5 +1,10 @@
 FROM python:3.12-slim
 
+# Apply available distribution package updates.
+RUN apt-get update \
+ && apt-get upgrade -y \
+ && rm -rf /var/lib/apt/lists/*
+
 # Non-root user; /data is where the feed state lives (mount a volume here)
 RUN useradd --system --uid 10001 --no-create-home tabfeed \
  && mkdir /data && chown tabfeed /data

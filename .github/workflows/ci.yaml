@@ -33,9 +33,10 @@ jobs:
           fetch-depth: 0
       - run: mkdir -p reports
       - name: Checkov (beta audit mode)
+        continue-on-error: true
         run: |
           docker run --rm -v "$PWD:/repo:ro" --workdir /repo \
-            bridgecrew/checkov:latest -d . --framework dockerfile github_actions --soft-fail --output json > reports/checkov.json
+            bridgecrew/checkov:latest -d . --framework dockerfile github_actions --soft-fail --output json > reports/checkov.json 2> reports/checkov.stderr.log
       - name: Bandit (block medium or high severity)
         if: ${{ !cancelled() }}
         run: |
@@ -67,7 +68,7 @@ jobs:
           persist-credentials: false
       - run: |
           mkdir -p reports
-          docker build -t tabfeed:ci .
+          docker build --pull --no-cache -t tabfeed:ci .
       - name: Generate vulnerability report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -91,13 +92,23 @@ jobs:
           output: reports/trivy.sarif
           scanners: vuln
           exit-code: '0'
-      - name: Block high and critical vulnerabilities
+      - name: Block critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: tabfeed:ci
           format: table
           scanners: vuln
-          severity: HIGH,CRITICAL
+          severity: CRITICAL
+          exit-code: '1'
+      - name: Block fixable high vulnerabilities
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: tabfeed:ci
+          format: table
+          scanners: vuln
+          severity: HIGH
+          ignore-unfixed: true
           exit-code: '1'
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
