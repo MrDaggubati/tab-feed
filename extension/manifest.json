@@ -19,7 +19,11 @@
   },
   "browser_action": {
     "default_title": "Tab Feed",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/tabfeed.svg",
+      "32": "icons/tabfeed.svg"
+    }
   },
   "browser_specific_settings": {
     "gecko": {
@@ -30,5 +34,9 @@
         ]
       }
     }
+  },
+  "icons": {
+    "48": "icons/tabfeed.svg",
+    "96": "icons/tabfeed.svg"
   }
 }

@@ -54,14 +54,19 @@ check-runtime:
 	@test -n "$(CONTAINER)" || { echo "No docker or podman found. Install one or set CONTAINER=..."; exit 1; }
 
 token: ## Create .token if it does not exist yet
-	@test -f .token || { python3 -c "import secrets; print(secrets.token_hex(16))" > .token; chmod 600 .token; echo "Created .token"; }
+	@set -eu; if [ ! -f .token ]; then \
+		command -v openssl >/dev/null || { echo "Install OpenSSL to generate a token" >&2; exit 1; }; \
+		(umask 077; tmp=$$(mktemp .token.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+		 openssl rand -hex 16 > "$$tmp"; \
+		 if ln "$$tmp" .token 2>/dev/null; then echo "Created .token"; else test -f .token; fi); \
+	fi; grep -Eq '^[0-9a-f]{32}$$' .token || { echo "Invalid .token" >&2; exit 1; }
 
 build: check-runtime ## Build the container image (on TARGET when set)
 	$(CONTAINER) build -t $(IMAGE):$(VERSION) .
 
 run: check-runtime token ## Start the container (restarts automatically after reboots)
 	-@$(CONTAINER) rm -f $(NAME) >/dev/null 2>&1
-	$(CONTAINER) run -d --name $(NAME) \
+	@$(CONTAINER) run -d --name $(NAME) \
 		--restart unless-stopped \
 		-p $(BIND):$(PORT):8787 \
 		-v $(VOLUME):/data \
@@ -88,8 +93,7 @@ url: token ## Print the server URL, token and feed URLs
 	@echo "Feed (all tabs)   : $(SERVER_URL)/feed.xml?token=$$(cat .token)"
 	@echo "OPML (per group)  : $(SERVER_URL)/opml.xml?token=$$(cat .token)"
 
-test: ## Run the unit tests locally (needs python3 only)
-	python3 -m unittest discover -s tests -v
+test: test-container ## Run the unit tests in the container
 
 test-container: check-runtime ## Run the unit tests inside the image (always on this machine)
 	$(LOCAL) $(CONTAINER) build -t $(IMAGE):$(VERSION) .
@@ -98,7 +102,7 @@ test-container: check-runtime ## Run the unit tests inside the image (always on 
 
 smoke: check-runtime ## End-to-end check with a throwaway container on this machine
 	$(LOCAL) $(CONTAINER) build -t $(IMAGE):$(VERSION) .
-	$(LOCAL) env CONTAINER=$(CONTAINER) IMAGE=$(IMAGE):$(VERSION) ./scripts/smoke.sh
+	$(LOCAL) env CONTAINER=$(CONTAINER) IMAGE=$(IMAGE):$(VERSION) sh ./scripts/smoke.sh
 
 client: token ## Build the extension with SERVER_URL and the token baked in -> dist/tab-feed.xpi
 	rm -rf build dist/tab-feed.xpi
@@ -115,12 +119,15 @@ client-run: client ## Start a throwaway browser profile with the extension loade
 	@test -n "$(BROWSER)" || { echo "Could not find Waterfox: run make client-run BROWSER=/path/to/waterfox"; exit 1; }
 	npx --yes web-ext run --source-dir $(EXT_BUILD) --firefox=$(BROWSER)
 
+AMO_CHANNEL ?= unlisted
+export AMO_JWT_ISSUER AMO_JWT_SECRET
+
 client-sign: ## Sign via addons.mozilla.org (free, unlisted). Signs a copy WITHOUT your token; needs AMO_JWT_ISSUER and AMO_JWT_SECRET
-	@test -n "$(AMO_JWT_ISSUER)" -a -n "$(AMO_JWT_SECRET)" || { echo "Set AMO_JWT_ISSUER and AMO_JWT_SECRET (addons.mozilla.org > Developer Hub > Manage API Keys)"; exit 1; }
+	@test -n "$$AMO_JWT_ISSUER" -a -n "$$AMO_JWT_SECRET" || { echo "Set AMO_JWT_ISSUER and AMO_JWT_SECRET (addons.mozilla.org > Developer Hub > Manage API Keys)"; exit 1; }
 	rm -rf build/extension-public && mkdir -p build dist
 	cp -r extension build/extension-public
-	npx --yes web-ext sign --channel unlisted --source-dir build/extension-public --artifacts-dir dist/signed \
-		--api-key $(AMO_JWT_ISSUER) --api-secret $(AMO_JWT_SECRET)
+	@npx --yes web-ext sign --channel $(AMO_CHANNEL) --source-dir build/extension-public --artifacts-dir dist/signed \
+		--api-key "$$AMO_JWT_ISSUER" --api-secret "$$AMO_JWT_SECRET"
 	@echo "Signed. Install dist/signed/*.xpi, then enter the server URL and token in the extension popup (make url prints them)."
 
 client-install: ## Open the newest signed .xpi (or the unsigned one) in the browser (BROWSER=/path/to/waterfox)

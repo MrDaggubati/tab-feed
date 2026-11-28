@@ -11,3 +11,11 @@ dist/
 local.mk
 tabfeed-state.json
 .git
+
+.token.*
+.env
+.env.*
+*.xpi
+reports/
+artifacts/
+.github/

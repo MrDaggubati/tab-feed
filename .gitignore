@@ -5,3 +5,10 @@ tabfeed-state.json
 local.mk
 
 build/
+
+.token.*
+*.xpi
+reports/
+artifacts/
+.env
+.env.*

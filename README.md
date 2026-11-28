@@ -39,17 +39,23 @@ The server stores one snapshot, shared across all clients using the same instanc
 
 ### Prerequisites
 
-- GNU Make, Python 3, and a POSIX-compatible shell.
+- GNU Make, a POSIX-compatible shell, and OpenSSL for local token generation.
+- Python 3 is not required on the host for Make-based deployment or tests. Standalone server execution requires Python.
 - Docker, or Podman for local deployments.
-- `zip` to build the browser extension.
+- `zip` only if building an extension locally.
 - Waterfox or another compatible Gecko browser. Permanent installation may require a signed extension.
-- Node.js and `npx` for extension linting, temporary development runs, and signing.
+- Node.js and `npx` only for extension maintainer/development tasks (lint, temporary run, signing).
 - An RSS reader that supports RSS 2.0 and, optionally, OPML import.
 
 Clone this repository and change into its root directory. Run:
 
 ```sh
 make server
+```
+
+Install the public Firefox Add-ons listing when available, then enter the server URL and token from `make url` in the extension popup. No Mozilla API credentials or extension build tools are needed by consumers. Until the listing is published, use a maintainer-provided signed generic XPI or build a local development package with `make client`.
+
+```sh
 make client
 ```
 
@@ -152,6 +158,10 @@ Edit the category definitions and rebuild the extension to customize the rules. 
 
 ## Extension signing and distribution
 
+![Tab Feed icon](extension/icons/tabfeed.svg)
+
+The icon is shared by the toolbar and add-on manager.
+
 A locally generated XPI contains deployment credentials. **Never publish that XPI.**
 
 For a generic signed package, obtain Mozilla Add-ons (AMO) API credentials and provide them securely through the environment as `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. Then run:
@@ -162,6 +172,8 @@ make client-install
 ```
 
 The signing target uses the source extension with an empty token and requests unlisted signing. Signed artifacts appear in `dist/signed/`. Configure the server URL and token in the extension popup after installation. Signing requires an external Mozilla account and successful review/validation; compatibility and acceptance are not guaranteed.
+
+For public listing submission, use `make client-sign AMO_CHANNEL=listed` with maintainer credentials and follow Mozilla review and publication requirements. A successful signing request does not guarantee a public listing.
 
 ## Security and privacy
 
@@ -231,12 +243,29 @@ Tab Feed is still in beta. The following items are improvement areas, not implem
 - Stronger input validation, error reporting, synchronization retry behavior, and collision handling for section slugs.
 - Backup and recovery guidance, automated CI, release packaging, and broader integration tests.
 
+## Continuous integration
+
+GitHub Actions runs containerized unit and smoke tests, extension linting, Checkov, Bandit, Gitleaks and Trivy. The workflow retains security reports, a container CycloneDX SBOM, generic unsigned extension and scanned image archive. Successful public default-branch builds receive provenance and SBOM attestations. No host Python installation or pip setup is required. Checkov and Bandit run in tool containers; their image tags should be pinned to reviewed digests before treating this pipeline as production-grade.
+
 ## Contributing
 
 Issues, reproducible bug reports, documentation improvements, and patches are welcome. Include the browser version, deployment mode, and relevant sanitized logs when reporting a problem. Never attach real tokens, private URLs, or browser snapshots.
 
-Run `make test` before submitting server changes. For extension changes, run `make client-lint` and test synchronization in a compatible browser. Use `make smoke` for changes to the deployment or HTTP API when a container runtime is available.
+Run `make test` or `make test-container` before submitting server changes. Both run in the container. For extension changes, run `make client-lint` and test synchronization in a compatible browser. Use `make smoke` for changes to the deployment or HTTP API when a container runtime is available.
 
 ## License
 
 Tab Feed is licensed under the [MIT License](LICENSE).
+
+## Maintainer signing
+
+Configure the existing OSS GPG key locally (replace `YOUR_KEY_ID`):
+
+```sh
+git config --local user.signingkey YOUR_KEY_ID
+git config --local gpg.format openpgp
+git config --local commit.gpgsign true
+git config --local tag.gpgsign true
+```
+
+GitHub Actions uses OIDC and keyless attestations; do not upload the GPG private key or Mozilla credentials to the CI workflow. Mozilla signing is a separate maintainer operation.
