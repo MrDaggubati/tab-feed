@@ -40,8 +40,24 @@ jobs:
       - name: Bandit (block medium or high severity)
         if: ${{ !cancelled() }}
         run: |
+          mkdir -p reports
+          status=0
           docker run --rm -v "$PWD:/repo:ro" --workdir /repo \
-            --entrypoint bandit ghcr.io/pycqa/bandit/bandit:latest -r server -ll -f json > reports/bandit.json
+            --entrypoint bandit \
+            ghcr.io/pycqa/bandit/bandit@sha256:70c0d5de64db59de9b213348fc2bede3216c55fccb789386efe56440c384b29a \
+            -r server -ll -f json \
+            > reports/bandit.json 2> reports/bandit.stderr.log || status=$?
+          cat reports/bandit.stderr.log
+          if ! jq -e '(.results | type == "array") and (.errors | type == "array")' reports/bandit.json >/dev/null; then
+            echo '::error::Bandit did not produce a valid report'
+            exit 1
+          fi
+          jq '{findings: [.results[] | {filename, line_number, test_id, test_name, issue_severity, issue_confidence, issue_text}], errors: .errors}' reports/bandit.json
+          if ! jq -e '(.results | length == 0) and (.errors | length == 0)' reports/bandit.json >/dev/null; then
+            echo '::error::Bandit reported security findings or scan errors'
+            exit 1
+          fi
+          exit "$status"
       - name: Gitleaks (block leaked secrets)
         if: ${{ !cancelled() }}
         run: |
