@@ -37,7 +37,15 @@ echo "ok: per-group feed filters"
 
 curl -fs -X POST -H 'Content-Type: text/plain' "$BASE/push?token=$TOKEN" \
   -d '{"tabs":[{"title":"Beta","url":"https://example.org/b","group":"","category":"Other"}]}' >/dev/null
-curl -fs "$BASE/feed.xml?token=$TOKEN" | grep -q '<title>Alpha</title>' && fail "closed tab still in feed"
-echo "ok: closed tab disappears"
+curl -fs "$BASE/feed.xml?token=$TOKEN" | grep -q '<title>Alpha</title>' || fail "closed tab missing from archive"
+echo "ok: closed tab retained"
+
+curl -fs "$BASE/queue?token=$TOKEN" | grep -q 'Alpha' || fail "closed tab missing from queue"
+curl -fs -L --data-urlencode 'url=https://example.org/a' "$BASE/read?token=$TOKEN" >/dev/null
+curl -fs "$BASE/feed.xml?token=$TOKEN" | grep -q '<title>Alpha</title>' && fail "read tab still in feed"
+curl -fs -X POST -H 'Content-Type: text/plain' "$BASE/push?token=$TOKEN" \
+  -d '{"tabs":[{"title":"Alpha","url":"https://example.org/a","group":"Research"}]}' >/dev/null
+curl -fs "$BASE/queue?token=$TOKEN" | grep -q 'Alpha' && fail "read tab resurrected"
+echo "ok: read state survives synchronization"
 
 echo "smoke test passed"

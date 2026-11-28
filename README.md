@@ -2,9 +2,9 @@
 
 ![Status: Beta](https://img.shields.io/badge/status-beta-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Turn your open browser tabs into a self-hosted RSS feed.**
+**Close browser tabs without losing your reading queue.**
 
-Tab Feed connects a Gecko-based browser extension to a lightweight Python server. It publishes the current set of open tabs as RSS feeds, organized by browser tab groups or rule-based themes. Subscribe from an RSS reader to revisit research, documentation, engineering articles, and other open pages without having to manage a separate bookmark collection.
+Tab Feed captures browser tabs in a persistent, categorized reading queue. Close captured tabs to reduce browser clutter, then revisit the links on one web page or through RSS. Explicitly mark entries as read to dismiss them.
 
 > **Beta software — work in progress.** Tab Feed is intended for experimentation and personal use. It needs further improvements in security, browser compatibility, configuration, and operational reliability. Interfaces and deployment conventions may change. It is not production-ready or designed for public, multi-tenant hosting.
 
@@ -12,28 +12,30 @@ Tab Feed connects a Gecko-based browser extension to a lightweight Python server
 
 - Self-hosted Python server using the standard library, without external Python dependencies.
 - Browser extension designed for Waterfox and other compatible Gecko browsers.
-- RSS 2.0 feed for all open tabs, with individual feeds for tab groups and themes.
+- Single-page categorized reading queue with individual and group read actions.
+- RSS 2.0 feed for all unread tabs, with individual feeds for tab groups and themes.
 - OPML export for importing the section feeds into a compatible reader.
 - Automatic synchronization after tab changes and a periodic five-minute resync.
-- URL deduplication and preservation of the first-seen timestamp while a tab remains in the snapshot.
+- URL deduplication and preservation of the first-seen timestamp across synchronization and restarts.
 - Local JSON persistence backed by a container volume.
 - Token-based access to feeds and snapshot updates.
 - Makefile-driven local or remote Docker deployment over SSH, configurable host ports, and extension packaging.
 
-Tab Feed exports tab titles and URLs, not page contents. It is a current-session view, not a browsing history archive or a permanent bookmark manager.
+Tab Feed exports tab titles and URLs, not page contents. It retains captured URLs independently of browser tab lifetime.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     B[Browser extension] -->|Tab snapshot / POST| S[Python HTTP server]
-    S -->|Persist snapshot| V[(JSON state / volume)]
+    S -->|Persist queue and read state| V[(JSON state / volume)]
+    Q[Reading queue page] -->|GET queue / POST read| S
     R[RSS reader] -->|RSS or OPML / GET| S
 ```
 
-The extension collects tabs, applies grouping and categorization, and sends a complete snapshot to the server. Each successful push replaces the previous snapshot. Closing a tab removes it on the next successful non-empty sync. Empty snapshots and window-closing events are suppressed by the extension to preserve the last snapshot when the browser shuts down.
+The extension sends snapshots of open tabs. The server merges them by URL, retains missing tabs, and preserves read state. A browser group takes precedence over an inferred category. Multiple clients share one queue.
 
-The server stores one snapshot, shared across all clients using the same instance. It does not merge independent browser sessions.
+Closing a captured tab does not dismiss it. Marking an entry as read hides it from the web queue and subsequent RSS responses. Reopening or resynchronizing the same URL does not restore an unread entry. Read markers remain in persistent storage. External RSS readers maintain independent read state and may cache older entries.
 
 ## Quick start
 
@@ -53,25 +55,18 @@ Clone this repository and change into its root directory. Run:
 make server
 ```
 
-Install the public Firefox Add-ons listing when available, then enter the server URL and token from `make url` in the extension popup. No Mozilla API credentials or extension build tools are needed by consumers. Until the listing is published, use a maintainer-provided signed generic XPI or build a local development package with `make client`.
+Install Tab Feed from Firefox Add-ons (search for the published Tab Feed listing). Enter the server URL and local token from `make url` in the extension popup, then sync. Consumers do not need Mozilla credentials or extension build tools.
 
-```sh
-make client
+Open the **Reading queue** URL printed by `make url`:
+
+```text
+http://127.0.0.1:8787/queue?token=TOKEN
 ```
 
-`make server` builds and starts the container, creates `.token` if necessary, and prints the server and feed URLs. `make client` creates `dist/tab-feed.xpi` with the selected server URL and local token embedded.
+Verify that your links are present before closing browser tabs. Click a link to open it without dismissing it. Use **Mark as read** to dismiss one entry, or **Mark group as read** to dismiss the entries displayed in a group. Refresh the page to see newly synchronized tabs. Keep the queue URL private because it contains the token.
 
-For a temporary development installation in Waterfox:
+RSS and OPML are optional consumption interfaces. The web queue is authoritative for server-side read state.
 
-```sh
-make client-run
-```
-
-Alternatively, try `make client-install` or use the browser's add-on manager to install the XPI. Browsers that enforce signing may reject an unsigned package; use the signed build workflow below in that case.
-
-Open the Tab Feed extension popup to check or change its server URL and token. Existing saved settings take precedence over packaged defaults.
-
-Run `make url` to retrieve the feed URLs and import them into your reader. Keep this output private because it contains the token.
 
 ### Configure a different port
 
@@ -126,10 +121,12 @@ The examples below use `TOKEN` as a placeholder, not a real credential.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/` | Health response and current tab count (no authentication) |
-| GET | `/feed.xml?token=TOKEN` | All open tabs |
+| GET | `/queue?token=TOKEN` | Categorized unread reading queue |
+| GET | `/feed.xml?token=TOKEN` | All unread tabs |
 | GET | `/feed/research.xml?token=TOKEN` | Tabs in the `Research` section, if present |
 | GET | `/opml.xml?token=TOKEN` | OPML list of section feeds |
-| POST | `/push?token=TOKEN` | Replace the current tab snapshot |
+| POST | `/push?token=TOKEN` | Merge captured tabs without deleting missing entries |
+| POST | `/read?token=TOKEN` | Mark one or more URLs as read (URL-encoded form fields named `url`; redirects to queue) |
 
 Example snapshot body:
 
@@ -152,36 +149,15 @@ The extension sends JSON as `text/plain`. When a token is configured, requests t
 
 Browser tab group names take precedence over inferred categories. Ungrouped tabs are classified using hostname and keyword rules in `extension/categories.js`.
 
-The default themes include code repositories, Kubernetes and platform engineering, AI and ML, engineering blogs, documentation, video, self-hosted services, and business partners. Unmatched tabs appear under `Other`.
+Unmatched tabs appear under `Other`. The supplied categories are initial examples, not mandatory themes.
 
 Edit the category definitions and rebuild the extension to customize the rules. Hostname checks run before keyword checks; the first matching rule within each pass wins.
 
-
 ## Firefox extension
 
-![Tab Feed](extension/icons/tabfeed.svg)
+![Tab Feed icon](extension/icons/tabfeed.svg)
 
-Tab Feed is available through Firefox Add-ons.
-
-### Installation
-
-1. Install Tab Feed from Firefox Add-ons.
-2. Deploy your Tab Feed server using `make server`.
-3. Open the extension settings.
-4. Enter your server URL and locally generated authentication token.
-5. Save the configuration.
-
-Consumers do not need Mozilla API credentials, Node.js, Python, or extension signing tools.
-
-### Customization
-
-Tab Feed groups browser tabs using configurable hostname and keyword rules. Hostname rules take precedence over keyword rules. Unmatched tabs appear under `Other`.
-
-The current categorization rules are initial defaults. Runtime category management is a planned improvement.
-
-### Development and publication
-
-Building, signing and publishing the extension are maintainer activities. Refer to [CONTRIBUTING.md](CONTRIBUTING.md) for development and release procedures.
+Install the published extension from Firefox Add-ons and configure the server URL and token. See [CONTRIBUTING.md](CONTRIBUTING.md) for maintainer build and signing procedures.
 
 ## Security and privacy
 
@@ -190,7 +166,7 @@ Tab titles and URLs can expose internal services, private research, URL paramete
 - The Makefile generates a random 128-bit token in `.token` and reuses it across restarts. Independent fresh clones create independent tokens; multiple deployments from one clone share the token unless managed separately.
 - The same token authorizes read and write operations. There are no separate reader credentials or per-user accounts.
 - Tokens travel in query strings and may appear in RSS reader configuration, proxy logs, or other intermediaries. Use a trusted network and HTTPS; restrict log access.
-- The server stores its snapshot as plaintext JSON. Protect the volume and its backups.
+- The server stores its queue and read markers as plaintext JSON. Protect the volume and its backups.
 - Keep `.token`, `local.mk`, generated `build/` and `dist/` files, and runtime state out of version control. The tracked `extension/config.js` contains only non-secret defaults.
 - Direct Python execution can operate without authentication on loopback. Supply a token even for local use if other local processes are not trusted.
 
@@ -246,7 +222,8 @@ Tab Feed is still in beta. The following items are improvement areas, not implem
 - Per-instance credentials, explicit token rotation, and separate read/write authorization.
 - Native HTTPS or documented reverse-proxy integration, and alternatives to query-string credentials.
 - More complete URL privacy filters and configurable exclusions.
-- Independent browser profiles and multi-client snapshot isolation.
+- Independent browser profiles, explicit requeue/undo, and read-marker retention management.
+- Tabs closed before a successful sync may not be captured. Verify the queue before closing tabs.
 - Browser compatibility testing, extension permissions review, and reliable signed distribution.
 - Stronger input validation, error reporting, synchronization retry behavior, and collision handling for section slugs.
 - Backup and recovery guidance, automated CI, release packaging, and broader integration tests.

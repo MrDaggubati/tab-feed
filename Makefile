@@ -90,6 +90,7 @@ status: check-runtime ## Show container state and health
 url: token ## Print the server URL, token and feed URLs
 	@echo "Server URL        : $(SERVER_URL)"
 	@echo "Token             : $$(cat .token)"
+	@echo "Reading queue     : $(SERVER_URL)/queue?token=$$(cat .token)"
 	@echo "Feed (all tabs)   : $(SERVER_URL)/feed.xml?token=$$(cat .token)"
 	@echo "OPML (per group)  : $(SERVER_URL)/opml.xml?token=$$(cat .token)"
 
