@@ -182,3 +182,5 @@ clean: ## Remove build output and caches
 purge: stop ## DESTRUCTIVE: delete the saved feed state volume and token
 	-$(CONTAINER) volume rm $(VOLUME)
 	rm -f .token
+
+include reviewer.mk

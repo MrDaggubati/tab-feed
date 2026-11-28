@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Tab Feed",
-  "version": "1.7",
+  "version": "1.8",
   "description": "Capture, organize and revisit browser tabs in a self-hosted reading queue.",
   "permissions": [
     "tabs",
