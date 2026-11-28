@@ -22,15 +22,22 @@ jobs:
           TRUSTED_FINGERPRINT: ${{ vars.OSS_GPG_FINGERPRINT }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
-          test -n "$TRUSTED_KEY"
-          [[ "$TRUSTED_FINGERPRINT" =~ ^[A-Fa-f0-9]{40,64}$ ]]
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || fail "Invalid release tag name"
+          [[ -n "$TRUSTED_KEY" ]] || fail "Missing OSS_GPG_PUBLIC_KEY repository variable"
+          [[ "$TRUSTED_FINGERPRINT" =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]] || fail "Missing or invalid OSS_GPG_FINGERPRINT repository variable"
+          tag_ref="refs/tags/$GITHUB_REF_NAME"
+          git fetch --no-tags --force origin "$tag_ref:$tag_ref"
+          [[ "$(git cat-file -t "$tag_ref")" == tag ]] || fail "Release requires a signed annotated tag"
+          [[ "$(git cat-file tag "$tag_ref" | sed -n '3s/^tag //p')" == "$GITHUB_REF_NAME" ]] || fail "Signed tag name does not match release ref"
+          [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse HEAD)" ]] || fail "Tagged commit differs from checked-out commit"
+          [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse "$GITHUB_SHA^{commit}")" ]] || fail "Tagged commit differs from triggering event"
           export GNUPGHOME=$(mktemp -d)
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$TRUSTED_KEY" | gpg --batch --import
-          status=$(git verify-tag --raw "$GITHUB_REF_NAME" 2>&1) || { echo "$status"; exit 1; }
-          printf '%s\n' "$status" | awk -v fp="${TRUSTED_FINGERPRINT^^}" '$2=="VALIDSIG" && ($3==fp || $NF==fp) {ok=1} END{exit !ok}'
-          test "$(git rev-parse "$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+          status=$(git verify-tag --raw "$tag_ref" 2>&1) || { echo "$status"; fail "GPG tag signature verification failed"; }
+          printf '%s\n' "$status" | awk -v fp="${TRUSTED_FINGERPRINT^^}" '$1=="[GNUPG:]" && $2=="VALIDSIG" && ($3==fp || $NF==fp) {ok=1} END{exit !ok}' || fail "Tag signer does not match configured fingerprint"
+          echo "Verified signed release tag $GITHUB_REF_NAME at $(git rev-parse "$tag_ref")"
   quality:
     needs: verify-tag
     uses: ./.github/workflows/ci.yaml
