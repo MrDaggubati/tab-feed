@@ -102,3 +102,18 @@ Tab Feed is beta software for personal use, not public multi-tenant hosting. Bro
    - Tab Feed is intended for personal, self-hosted use within trusted environments. 
    - Do not expose it directly to the public internet. Use HTTPS for remote access.
    - Session-based authentication and credential-free queue URLs are planned improvements.
+
+### Release verification
+
+Release tags are GPG-signed using the Infer Origins OSS signing key.
+
+- Identity: `oss.git@inferorigins.com`
+- Fingerprint: `E6E7 B2B6 0D6D 7791 348F EE54 9089 E95C CB23 7BFE`
+- [Public signing key](SIGNING-KEY.asc)
+
+```sh
+gpg --import SIGNING-KEY.asc
+git verify-tag v0.2.0-beta.6
+```
+
+Release artifacts include SHA-256 checksums, Sigstore signatures, SBOMs and build provenance.
