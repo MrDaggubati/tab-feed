@@ -46,6 +46,7 @@ async function authorizedQueueSender(sender, cfg) {
   if (!source || sender.id !== browser.runtime.id || sender.frameId !== 0 || source.incognito ||
       !isQueueUrl(sender.url, cfg) || !isQueueUrl(source.url, cfg)) return null;
   const current = await browser.tabs.get(source.id);
+  if (!current) return null;
   if (current.incognito || !isQueueUrl(current.url, cfg) || current.cookieStoreId !== source.cookieStoreId) return null;
   return current;
 }
@@ -61,8 +62,11 @@ async function revisit(msg, sender) {
   matches.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
     (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.id - b.id);
   if (matches.length) {
-    await browser.tabs.update(matches[0].id, {active: true});
-    await browser.windows.update(matches[0].windowId, {focused: true});
+    // Recheck identity after the lookup; a tab can navigate or close in between.
+    const match = await browser.tabs.get(matches[0].id);
+    if (!match || match.incognito || match.cookieStoreId !== current.cookieStoreId || parseWebUrl(match.url)?.href !== destination.href) return {ok:false};
+    await browser.tabs.update(match.id, {active: true});
+    await browser.windows.update(match.windowId, {focused: true});
   } else {
     const options = {url: destination.href, windowId: current.windowId, active: true};
     if (current.cookieStoreId) options.cookieStoreId = current.cookieStoreId;
@@ -112,7 +116,7 @@ async function burn(msg, sender) {
   const headers = {'Content-Type': 'application/json', 'X-TabFeed-Action': 'burn'};
   if (cfg.token) headers.Authorization = 'Bearer ' + cfg.token;
   const result = await requestJson(new URL('/api/burn', server.origin).href, {method: 'POST', headers,
-    body: JSON.stringify({urls, csrf: msg.csrf})});
+    body: JSON.stringify({urls, csrf: msg.csrf, scope: msg.scope === "bulk" ? "bulk" : "individual", ...(msg.scope === "bulk" && msg.group ? {group: msg.group} : {})})});
   if (!result?.ok || !Array.isArray(result.burned) || !result.burned.every(url => requested.has(url))) return {ok: false};
   const acknowledged = new Set(result.burned.map(url => parseWebUrl(url)?.href).filter(Boolean));
   let closed = 0, failed = 0;

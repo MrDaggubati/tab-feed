@@ -7,6 +7,8 @@
     const response = await browser.runtime.sendMessage({type: 'tabfeed-queue-ready'});
     if (!response?.ok) { globalThis.tabFeedNavigationInstalled = false; return; }
   } catch (_) { globalThis.tabFeedNavigationInstalled = false; return; }
+  const connection = document.getElementById('browser-connection');
+  if (connection) connection.textContent = 'Browser link: connected';
   document.addEventListener('click', async event => {
     if (!event.isTrusted || event.defaultPrevented || event.button !== 0 ||
         event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -19,7 +21,7 @@
     } catch (_) { /* an extension reload or revoked permission can interrupt navigation */ }
     // Do not create duplicates on uncertain failure. The user can explicitly open a new tab.
     alert('Tab Feed could not switch tabs. Refresh the queue or use Ctrl-click to open the link in a new tab.');
-  });
+  }, true);
   if (document.querySelector('meta[name="tabfeed-workspace-api"][content="1"]')) {
     let checking = false, acting = false;
     const rowUrl = row => row.querySelector('input[name=url]')?.value;
@@ -37,6 +39,7 @@
           for (const [url,state] of Object.entries(result.states)) states.set(url,state);
           canUngroup = result.canUngroup;
         }
+        if (connection) connection.textContent = 'Browser link: connected';
         for (const row of rows) {
           const state = states.get(rowUrl(row)); if (!state) continue;
           const tools = row.querySelector('.workspace-tools'), badge = row.querySelector('.tab-presence');
@@ -59,6 +62,7 @@
           ungroup.hidden = !canUngroup; ungroup.disabled = !groupStates.some(s=>s.grouped);
         }
       } catch (_) {
+        if (connection) connection.textContent = 'Browser link: not connected';
         document.querySelectorAll('.workspace-tools').forEach(el => {el.hidden = true;});
       } finally { checking = false; }
     }
@@ -108,7 +112,7 @@
     intent = null;
     const action = new URL(form.action, location.href);
     const page = new URL(location.href);
-    if (form.method.toLowerCase() !== 'post' || action.origin !== page.origin || action.pathname !== '/read' ||
+    if (form.method.toLowerCase() !== 'post' || action.origin !== page.origin || !['/read', '/bulk-read'].includes(action.pathname) ||
         action.searchParams.get('token') !== page.searchParams.get('token')) return;
     event.preventDefault();
     if (pending) return;
@@ -121,7 +125,7 @@
     button.disabled = true;
     if (status) status.textContent = 'Burning links…';
     try {
-      const result = await browser.runtime.sendMessage({type: 'tabfeed-burn', urls, csrf});
+      const result = await browser.runtime.sendMessage({type: 'tabfeed-burn', urls, csrf, scope: action.pathname === '/bulk-read' ? 'bulk' : 'individual', group: fields.get('group') || undefined});
       if (!result?.ok) throw new Error('Burn not confirmed');
       if (status) status.textContent = `${result.burned} links burned; ${result.closed} tabs closed.` +
         (result.failed ? ` ${result.failed} tabs could not be closed.` : '') + ' Pinned tabs and other containers stay open.';

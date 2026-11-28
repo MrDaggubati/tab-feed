@@ -22,6 +22,7 @@ class ServerTest(unittest.TestCase):
         tabfeed.TOKEN = TOKEN
         tabfeed.STATE_PATH = os.path.join(self.tmp.name, "state.json")
         tabfeed.ITEMS = {}
+        tabfeed.PROTECTED_GROUPS = set()
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), tabfeed.Handler)
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -425,6 +426,41 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(err.exception.code, 403)
         self.burn([url])
         self.assertEqual(retained()["retained"], [])
+
+    def test_recurring_patterns_preserve_links(self):
+        urls = [f"https://example.org/runs/{i}" for i in range(3)]
+        self.push([tab(str(i), u, group="Runs") for i, u in enumerate(urls)])
+        body = self.get("/queue")
+        self.assertEqual(body.count("data-pattern='https://example.org/runs/*'"), 3)
+        self.assertEqual(self.get("/feed.xml").count("<item>"), 3)
+        self.assertNotEqual(tabfeed.recurring_signature(urls[0]), tabfeed.recurring_signature("https://other.org/runs/0"))
+        self.assertEqual(tabfeed.recurring_signature("https://example.org/docs/start"), "")
+
+    def test_protection_survives_reload_and_bulk_single_is_blocked(self):
+        a, b = "https://example.org/a", "https://example.org/b"
+        self.push([tab("A", a, group="Core"), tab("B", b, group="Other")])
+        req = urllib.request.Request(self.base + "/protect?token=" + TOKEN, method="POST",
+            data=urlencode({"group":"Core", "protected":"1", "csrf":tabfeed.csrf_token()}).encode())
+        urllib.request.urlopen(req).close()
+        tabfeed.load()
+        self.assertIn("Core", tabfeed.PROTECTED_GROUPS)
+        def bulk(urls):
+            req = urllib.request.Request(self.base + "/api/burn", method="POST",
+                headers={"Authorization":"Bearer " + TOKEN, "X-TabFeed-Action":"burn", "Content-Type":"application/json"},
+                data=json.dumps({"urls":urls,"csrf":tabfeed.csrf_token(),"scope":"bulk"}).encode())
+            return json.load(urllib.request.urlopen(req))["burned"]
+        self.assertEqual(bulk([a]), [])
+        self.assertEqual(bulk([a,b]), [b])
+        self.assertEqual(self.burn([a])["burned"], [a])
+
+    def test_queue_guide_explains_browser_state_and_actions(self):
+        self.push([tab("One", "https://example.org/article")])
+        body = self.get("/queue")
+        for value in ("class='queue-guide meta'", "Browser state", "Link actions",
+                      "data-state='open'", "data-state='closed'", "📌 Pinned",
+                      "matching unpinned tab is open", "Close and Ungroup keep links",
+                      "Bulk Burn is off during filtering"):
+            self.assertIn(value, body)
 
     def test_workspace_markup(self):
         self.push([tab("One", "https://example.org/article")])

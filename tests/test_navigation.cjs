@@ -82,3 +82,10 @@ test('ungroup changes native grouping only',async()=>{
 test('workspace rejects wrong origin and frame',async()=>{
   const f=fixture([tab(2)]);assert.equal((await work(f,'close',[target],{...f.sender,frameId:1})).ok,false);assert.equal(f.calls.length,0);
 });
+test('bulk burn sends explicit scope even for one link',async()=>{
+  const f=fixture([tab(2)],async()=>({ok:true,burned:[]}));
+  await f.ctx.enqueueBurn({urls:[target],csrf:'a'.repeat(64),scope:'bulk',group:'Core'},f.sender);
+  const body=JSON.parse(f.calls.find(c=>c[0]==='fetch')[2].body);
+  assert.equal(body.scope,'bulk');assert.equal(body.group,'Core');
+  assert.equal(f.calls.filter(c=>c[0]==='remove').length,0);
+});
