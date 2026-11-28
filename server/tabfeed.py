@@ -291,10 +291,11 @@ def build_queue(token_q):
         out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
     out.append("<button class='burn' type='submit' title='Remove all links from the reading queue and RSS feeds'>🔥 Burn all</button></form>")
     out.append("</div><div class='filters'><input id='search' type='search' placeholder='Search titles, URLs, descriptions or groups… (/)' aria-label='Search links' autocomplete='off'>"
-               "<select id='group-filter' aria-label='Filter by group'><option value=''>All groups</option>")
+               "<details id='group-filter' class='group-filter'><summary id='group-filter-label'>All groups</summary>"
+               "<div class='group-filter-panel'><div class='group-filter-actions'><button id='groups-all' type='button'>Select all</button><button id='groups-none' type='button'>Clear all</button></div><div id='group-options' role='group' aria-label='Visible groups'>")
     for name in sorted(groups, key=str.casefold):
-        out.append(f"<option value='{html_escape(name, quote=True)}'>{html_escape(name)}</option>")
-    out.append("</select><select id='sort-links' aria-label='Sort links'><option value='recent'>Newest first</option><option value='title'>Title A–Z</option></select>"
+        out.append(f"<label><input type='checkbox' value='{html_escape(name, quote=True)}' checked> <span>{html_escape(name)}</span></label>")
+    out.append("</div></div></details><select id='sort-links' aria-label='Sort links'><option value='recent'>Newest first</option><option value='title'>Title A–Z</option></select>"
                "<select id='view-mode' aria-label='Link display'><option value='compact'>Compact</option><option value='detailed'>Detailed</option></select>"
                "<button id='clear-filters' type='button'>Reset filters</button><button id='collapse-all' type='button'>Collapse all</button><button id='expand-all' type='button'>Expand all</button></div>"
                "<div class='queue-status'><span class='meta' id='matches' aria-live='polite'></span><span class='meta' id='live-status' role='status'>Live updates</span><span class='meta' id='action-status' role='status'></span></div>"

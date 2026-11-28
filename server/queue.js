@@ -7,6 +7,8 @@
   const dialog = $('move-dialog');
   const preferenceKey = 'tabfeed.group-display.v1';
   const viewKey = 'tabfeed.link-display.v1';
+  let selectedGroups = null; // null means all, including newly discovered groups.
+  const groupOptions = $('group-options');
   let groups = [], modes = new Map(), layoutFrame = 0;
   let dragged = null, movingUrl = null, moving = false, refreshing = false;
   try {
@@ -15,13 +17,35 @@
     view.value = localStorage.getItem(viewKey) === 'detailed' ? 'detailed' : 'compact';
   } catch (_) { /* browser storage may be disabled */ }
 
-  function filtering() { return Boolean(search.value.trim() || groupFilter.value); }
+  function filtering() { return Boolean(search.value.trim() || selectedGroups !== null); }
+  function syncGroupOptions() {
+    const names = groups.map(group => group.dataset.name);
+    const inputs = [...groupOptions.querySelectorAll('input')];
+    if (JSON.stringify(inputs.map(input => input.value)) !== JSON.stringify(names)) {
+      groupOptions.replaceChildren(...names.map(name => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox'; input.value = name;
+        const text = document.createElement('span'); text.textContent = name;
+        label.append(input, text); return label;
+      }));
+    }
+    for (const input of groupOptions.querySelectorAll('input')) {
+      input.checked = selectedGroups === null || selectedGroups.has(input.value);
+    }
+    const count = names.filter(name => selectedGroups === null || selectedGroups.has(name)).length;
+    $('group-filter-label').textContent = selectedGroups === null ? 'All groups' : `${count} of ${names.length} groups`;
+  }
+  function setGroupSelection(selection) {
+    selectedGroups = selection;
+    syncGroupOptions(); filter();
+  }
   function modeFor(group) {
     return modes.get(group.dataset.name) || (groups.length > 8 ? 'collapsed' : 'normal');
   }
   function renderMode(group) {
     const saved = modeFor(group);
-    const mode = filtering() && saved === 'collapsed' ? 'normal' : saved;
+    const mode = search.value.trim() && saved === 'collapsed' ? 'normal' : saved;
     group.classList.toggle('collapsed', mode === 'collapsed');
     group.classList.toggle('expanded', mode === 'maximized');
     const collapse = group.querySelector('.collapse-group');
@@ -82,16 +106,16 @@
       for (const row of group.querySelectorAll('li')) {
         const haystack = [row.querySelector('.link-title').textContent, row.querySelector('small').textContent,
           row.querySelector('.description')?.textContent || '', group.dataset.name].join(' ').toLowerCase();
-        row.hidden = (groupFilter.value !== '' && group.dataset.name !== groupFilter.value) || !terms.every(term => haystack.includes(term));
+        row.hidden = (selectedGroups !== null && !selectedGroups.has(group.dataset.name)) || !terms.every(term => haystack.includes(term));
         if (!row.hidden) count++;
       }
       group.hidden = count === 0;
       renderMode(group);
-      group.querySelector('.collapse-group').disabled = filtering();
+      group.querySelector('.collapse-group').disabled = Boolean(search.value.trim());
       group.querySelector('.visible-count').textContent = count + ' shown';
       total += count;
     }
-    $('collapse-all').disabled = filtering();
+    $('collapse-all').disabled = Boolean(search.value.trim());
     $('matches').textContent = total + ' matching links';
     $('empty-search').hidden = total !== 0 || !groups.length;
     $('empty-queue').hidden = groups.length !== 0;
@@ -125,7 +149,7 @@
       const list = group.querySelector('ul');
       [...list.children].forEach((row, index) => { row.dataset.order = index; });
       group.querySelector('.collapse-group').addEventListener('click', () => {
-        if (!filtering()) setMode(group, modeFor(group) === 'collapsed' ? 'normal' : 'collapsed');
+        if (!search.value.trim()) setMode(group, modeFor(group) === 'collapsed' ? 'normal' : 'collapsed');
       });
       group.querySelector('.expand').addEventListener('click', () => {
         setMode(group, modeFor(group) === 'maximized' ? 'normal' : 'maximized');
@@ -225,7 +249,10 @@
       moving = false;
       form.querySelectorAll('button, input, select').forEach(el => { el.disabled = false; });
     }
-    if (changed) await refreshQueue(true);
+    if (changed) {
+      if (!automatic && selectedGroups !== null) selectedGroups.add(group);
+      await refreshQueue(true);
+    }
   }
   $('move-form').addEventListener('submit', event => {
     event.preventDefault();
@@ -276,7 +303,7 @@
       // A user may have started dragging or opened the move dialog during the fetch.
       if (busy() || (!force && document.visibilityState !== 'visible')) return;
       const oldFocus = focusState();
-      const oldGroup = groupFilter.value;
+      
       const scrolls = new Map(groups.map(group => [group.dataset.name, group.querySelector('ul').scrollTop]));
       const pageY = window.scrollY, pageX = window.scrollX;
       grid.replaceChildren(...next.children);
@@ -284,9 +311,8 @@
       $('burn-all-form').replaceWith(nextForm);
       $('queue-count').textContent = nextCount.textContent;
       document.querySelector('meta[name=tabfeed-csrf]').content = nextCsrf.content;
-      groupFilter.replaceChildren(...nextFilter.children);
-      if ([...groupFilter.options].some(option => option.value === oldGroup)) groupFilter.value = oldGroup;
       bindGroups();
+      syncGroupOptions();
       sortRows();
       filter();
       restoreFocus(oldFocus);
@@ -302,11 +328,23 @@
   $('collapse-all').addEventListener('click', () => setAll('collapsed'));
   $('expand-all').addEventListener('click', () => setAll('normal'));
   search.addEventListener('input', filter);
-  groupFilter.addEventListener('change', filter);
+  groupOptions.addEventListener('change', event => {
+    if (!event.target.matches('input[type=checkbox]')) return;
+    const checked = [...groupOptions.querySelectorAll('input:checked')].map(input => input.value);
+    setGroupSelection(checked.length === groups.length ? null : new Set(checked));
+  });
+  $('groups-all').addEventListener('click', () => setGroupSelection(null));
+  $('groups-none').addEventListener('click', () => setGroupSelection(new Set()));
+  document.addEventListener('click', event => {
+    if (!groupFilter.contains(event.target)) groupFilter.open = false;
+  });
+  groupFilter.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { groupFilter.open = false; $('group-filter-label').focus(); }
+  });
   sort.addEventListener('change', () => sortRows(true));
   view.addEventListener('change', applyView);
   $('clear-filters').addEventListener('click', () => {
-    search.value = ''; groupFilter.value = ''; sort.value = 'recent'; sortRows(true); filter(); search.focus();
+    search.value = ''; setGroupSelection(null); sort.value = 'recent'; sortRows(true); filter(); search.focus();
   });
   document.addEventListener('keydown', event => {
     if (dialog.open) return;
@@ -320,6 +358,7 @@
   document.addEventListener('tabfeed-queue-updated', () => void refreshQueue(true));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refreshQueue(); });
   bindGroups();
+  syncGroupOptions();
   applyView();
   filter();
   setInterval(() => void refreshQueue(), 2000);

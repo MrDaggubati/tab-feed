@@ -107,3 +107,17 @@ section.drop-target { border-color: var(--accent); outline: 2px solid var(--focu
 #move-error:not(:empty) { color: var(--burn); font-size: .8rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .4rem; flex-wrap: wrap; margin-top: 1rem; }
 .dialog-actions .primary { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+
+/* Multi-group visibility filter. */
+.group-filter { position: relative; flex: none; }
+.group-filter summary { cursor: pointer; list-style: none; padding: .65rem .8rem; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); white-space: nowrap; }
+.group-filter summary::-webkit-details-marker { display: none; }
+.group-filter summary::after { content: ' ▾'; color: var(--muted); }
+.group-filter summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.group-filter-panel { position: absolute; z-index: 3; top: calc(100% + .35rem); left: 0; width: min(19rem, 85vw); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .55rem; box-shadow: 0 8px 24px rgb(0 0 0 / 12%); }
+.group-filter-actions { display: flex; gap: .4rem; margin-bottom: .35rem; }
+#group-options { max-height: min(45vh, 23rem); overflow-y: auto; overscroll-behavior: contain; }
+#group-options label { display: flex; align-items: center; gap: .45rem; padding: .35rem; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+#group-options label:hover { background: var(--subtle); }
+#group-options input { flex: none; accent-color: var(--accent); }
+@media (max-width: 560px) { .group-filter-panel { position: fixed; top: auto; left: .7rem; width: calc(100vw - 1.4rem); } }

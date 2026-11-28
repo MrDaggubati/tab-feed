@@ -158,7 +158,7 @@ class ServerTest(unittest.TestCase):
     def test_queue_layout_controls_and_escaped_group_filter(self):
         self.push([tab("A long title", "https://a.test/1", group="Research & Notes")])
         body = self.get("/queue")
-        for value in ("id='group-filter'", "id='sort-links'", "id='clear-filters'",
+        for value in ("id='group-filter'", "id='group-options'", "id='groups-all'", "id='groups-none'", "type='checkbox' value='Research &amp; Notes' checked", "id='sort-links'", "id='clear-filters'",
                       "class='expand'", "aria-pressed='false'", "class='collapse-group'", "id='collapse-all'", "id='expand-all'", "href='queue.css'", "data-tone=", "value='Research &amp; Notes'", "class='link-title'", "data-tabfeed-revisit"):
             self.assertIn(value, body)
 
