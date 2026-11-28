@@ -86,7 +86,7 @@ def build_feed(base, token_q, only_slug=None):
            "<description>Tabs currently open in the browser</description>",
            f"<lastBuildDate>{rfc822(time.time())}</lastBuildDate>"]
     for url, i in rows:
-        guid = hashlib.sha1(url.encode()).hexdigest()
+        guid = hashlib.sha1(url.encode(), usedforsecurity=False).hexdigest()
         out.append("<item>")
         out.append(f"<title>{escape(i['title'])}</title>")
         out.append(f"<link>{escape(url)}</link>")
