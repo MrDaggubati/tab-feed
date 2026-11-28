@@ -135,3 +135,56 @@ function enqueueBurn(msg, sender) {
   navigationTail = result;
   return result;
 }
+
+// Browser-only workspace operations. Closing requires a current retained-link
+// acknowledgement; neither operation mutates the server's reading state.
+async function workspace(msg, sender) {
+  const cfg = await browser.storage.local.get(TABFEED_DEFAULTS);
+  const source = await authorizedQueueSender(sender, cfg);
+  if (!source || !['status', 'close', 'ungroup'].includes(msg.action) ||
+      !Array.isArray(msg.urls) || msg.urls.length > 10000 ||
+      !msg.urls.every(url => typeof url === 'string' && url.length <= 16384 && parseWebUrl(url))) return {ok:false};
+  const urls = [...new Set(msg.urls)];
+  const destinations = new Set(urls.map(url => parseWebUrl(url).href));
+  const eligible = tab => tab && tab.id !== source.id && !tab.incognito &&
+    tab.cookieStoreId === source.cookieStoreId && !isTabFeedUrl(tab.url, cfg) && destinations.has(parseWebUrl(tab.url)?.href);
+  const tabs = (await browser.tabs.query({})).filter(eligible);
+  if (msg.action === 'status') {
+    const states = Object.create(null);
+    for (const url of urls) states[url] = {open:0, pinned:0, grouped:0};
+    const byUrl = new Map();
+    for (const url of urls) { const key = parseWebUrl(url).href; if (!byUrl.has(key)) byUrl.set(key, []); byUrl.get(key).push(states[url]); }
+    for (const tab of tabs) for (const state of byUrl.get(parseWebUrl(tab.url).href) || []) {
+      state.open++; if (tab.pinned) state.pinned++; if (!tab.pinned && tab.groupId >= 0) state.grouped++;
+    }
+    return {ok:true, states, canUngroup: typeof browser.tabs.ungroup === 'function'};
+  }
+  if (msg.action === 'ungroup' && typeof browser.tabs.ungroup !== 'function') return {ok:false, unsupported:true};
+  if (!urls.length || typeof msg.csrf !== 'string' || !/^[a-f0-9]{64}$/.test(msg.csrf)) return {ok:false};
+  const server = parseWebUrl(cfg.serverUrl);
+  const headers = {'Content-Type':'application/json', 'X-TabFeed-Action':'retain'};
+  if (cfg.token) headers.Authorization = 'Bearer ' + cfg.token;
+  const result = await requestJson(new URL('/api/retained', server.origin).href, {method:'POST', headers, body:JSON.stringify({urls, csrf:msg.csrf})});
+  const requested = new Set(urls);
+  if (!result?.ok || !Array.isArray(result.retained) || !result.retained.every(url => requested.has(url))) return {ok:false};
+  const retained = new Set(result.retained.map(url => parseWebUrl(url).href));
+  let changed = 0, failed = 0;
+  for (const candidate of tabs) {
+    const url = parseWebUrl(candidate.url).href;
+    if (!retained.has(url)) continue;
+    try {
+      const current = await browser.tabs.get(candidate.id);
+      if (!eligible(current) || current.pinned || parseWebUrl(current.url).href !== url) continue;
+      if (msg.action === 'close') await browser.tabs.remove(current.id);
+      else { if (!(current.groupId >= 0)) continue; await browser.tabs.ungroup([current.id]); }
+      changed++;
+    } catch (_) { failed++; }
+  }
+  return {ok:true, changed, failed};
+}
+function enqueueWorkspace(msg, sender) {
+  if (msg.action === 'status') return workspace(msg, sender).catch(() => ({ok:false}));
+  const result = navigationTail.then(() => workspace(msg, sender)).catch(() => ({ok:false}));
+  navigationTail = result;
+  return result;
+}

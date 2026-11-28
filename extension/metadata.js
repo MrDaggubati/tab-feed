@@ -91,8 +91,13 @@ async function enrichTab(job) {
       !await metadataAllowed(latest)) return;
   const metadata = results[0].status === 'fulfilled' ? results[0].value?.[0] : null;
   const data = {};
-  if (parseWebUrl(metadata?.url)?.href === page.href && typeof metadata.description === 'string' && metadata.description.trim()) {
-    data.description = metadata.description.trim().slice(0, 1000);
+  if (parseWebUrl(metadata?.url)?.href === page.href) {
+    for (const [key, limit] of Object.entries({description:1000, canonical:2048, author:300, publisher:300, content_type:120, published:80, modified:80, keywords:1000, headings:1000, language:40})) {
+      const value = metadata[key];
+      if (typeof value !== 'string' || !value.trim()) continue;
+      if (key === 'canonical' && !parseWebUrl(value)) continue;
+      data[key] = value.trim().slice(0,limit);
+    }
   }
   if (results[1].status === 'fulfilled' && results[1].value) data.favicon = results[1].value;
   metadataCache.set(job.id, {...job, data});

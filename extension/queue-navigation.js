@@ -20,6 +20,72 @@
     // Do not create duplicates on uncertain failure. The user can explicitly open a new tab.
     alert('Tab Feed could not switch tabs. Refresh the queue or use Ctrl-click to open the link in a new tab.');
   });
+  if (document.querySelector('meta[name="tabfeed-workspace-api"][content="1"]')) {
+    let checking = false, acting = false;
+    const rowUrl = row => row.querySelector('input[name=url]')?.value;
+    async function updatePresence() {
+      if (checking || acting || document.visibilityState !== 'visible') return;
+      checking = true;
+      try {
+        const rows = [...document.querySelectorAll('main li')].filter(row => rowUrl(row));
+        const urls = [...new Set(rows.map(rowUrl))];
+        // Bounded batches prevent large queues from exceeding the message limit.
+        const states = new Map(); let canUngroup = false;
+        for (let i = 0; i < urls.length; i += 500) {
+          const result = await browser.runtime.sendMessage({type:'tabfeed-workspace', action:'status', urls:urls.slice(i,i+500)});
+          if (!result?.ok) throw new Error('Status unavailable');
+          for (const [url,state] of Object.entries(result.states)) states.set(url,state);
+          canUngroup = result.canUngroup;
+        }
+        for (const row of rows) {
+          const state = states.get(rowUrl(row)); if (!state) continue;
+          const tools = row.querySelector('.workspace-tools'), badge = row.querySelector('.tab-presence');
+          if (!tools || !badge) continue;
+          tools.hidden = false;
+          badge.dataset.state = state.pinned ? 'pinned' : state.open ? 'open' : 'closed';
+          badge.textContent = state.pinned ? '📌' : state.open ? '●' : '○';
+          badge.title = `${state.open} open, ${state.pinned} pinned in this browser container`;
+          badge.setAttribute('aria-label', badge.title);
+          tools.querySelector('[data-workspace=close]').disabled = state.open <= state.pinned;
+          const ungroup = tools.querySelector('[data-workspace=ungroup]');
+          ungroup.hidden = !canUngroup; ungroup.disabled = !state.grouped;
+        }
+        for (const group of document.querySelectorAll('main section')) {
+          const tools = group.querySelector('.group-tools .workspace-tools'); if (!tools) continue;
+          const groupStates = [...group.querySelectorAll('li')].map(row => states.get(rowUrl(row))).filter(Boolean);
+          tools.hidden = false;
+          tools.querySelector('[data-workspace=close-group]').disabled = !groupStates.some(s=>s.open>s.pinned);
+          const ungroup = tools.querySelector('[data-workspace=ungroup-group]');
+          ungroup.hidden = !canUngroup; ungroup.disabled = !groupStates.some(s=>s.grouped);
+        }
+      } catch (_) {
+        document.querySelectorAll('.workspace-tools').forEach(el => {el.hidden = true;});
+      } finally { checking = false; }
+    }
+    document.addEventListener('click', async event => {
+      if (!event.isTrusted || event.button !== 0 || event.defaultPrevented || acting) return;
+      const button = event.target.closest?.('button[data-workspace]');
+      if (!button || button.disabled || button.closest('[hidden]')) return;
+      const kind = button.dataset.workspace, group = kind.endsWith('-group'), action = kind.split('-')[0];
+      const rows = group ? [...button.closest('section').querySelectorAll('li')].filter(row=>!row.hidden) : [button.closest('li')];
+      const urls = rows.map(rowUrl).filter(Boolean);
+      if (!urls.length || (group && !confirm(`${action === 'close' ? 'Close' : 'Ungroup'} matching unpinned browser tabs for ${urls.length} visible saved links? Links stay in Tab Feed.`))) return;
+      acting = true; button.disabled = true;
+      document.documentElement.dataset.tabfeedWorkspacePending = 'true';
+      const status = document.getElementById('action-status');
+      try {
+        const result = await browser.runtime.sendMessage({type:'tabfeed-workspace', action, urls, csrf:document.querySelector('meta[name=tabfeed-csrf]').content});
+        if (!result?.ok) throw new Error('Action not confirmed');
+        if (status) status.textContent = `${result.changed} browser tabs ${action === 'close' ? 'closed' : 'ungrouped'}. Saved links retained.${result.failed ? ` ${result.failed} failed.` : ''}`;
+      } catch (_) { if (status) status.textContent = 'Browser action not confirmed; saved links retained.'; }
+      finally { acting = false; button.disabled = false; delete document.documentElement.dataset.tabfeedWorkspacePending; void updatePresence(); }
+    });
+    const observer = new MutationObserver(() => void updatePresence());
+    observer.observe(document.querySelector('main'), {childList:true});
+    document.addEventListener('visibilitychange', () => void updatePresence());
+    setInterval(() => void updatePresence(), 2000);
+    void updatePresence();
+  }
   // Older servers keep their ordinary read forms. Only intercept when the
   // server advertises the acknowledgement-based API.
   if (!document.querySelector('meta[name="tabfeed-burn-api"][content="1"]')) return;

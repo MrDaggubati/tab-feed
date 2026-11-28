@@ -134,6 +134,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       .then(tab => ({ok: Boolean(tab)})).catch(() => ({ok: false}));
   }
   if (msg?.type === 'tabfeed-revisit') return enqueueNavigation(msg, sender);
+  if (msg?.type === 'tabfeed-workspace') return enqueueWorkspace(msg, sender);
   if (msg?.type === 'tabfeed-burn') return enqueueBurn(msg, sender);
 });
 browser.runtime.onStartup.addListener(schedule);

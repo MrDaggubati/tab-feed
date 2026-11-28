@@ -105,7 +105,7 @@
       let count = 0;
       for (const row of group.querySelectorAll('li')) {
         const haystack = [row.querySelector('.link-title').textContent, row.querySelector('small').textContent,
-          row.querySelector('.description')?.textContent || '', group.dataset.name].join(' ').toLowerCase();
+          row.querySelector('.description')?.textContent || '', row.querySelector('.rich-metadata')?.textContent || '', group.dataset.name].join(' ').toLowerCase();
         row.hidden = (selectedGroups !== null && !selectedGroups.has(group.dataset.name)) || !terms.every(term => haystack.includes(term));
         if (!row.hidden) count++;
       }
@@ -282,7 +282,7 @@
     target.focus({preventScroll: true});
   }
   function busy() {
-    return Boolean(dialog.open || dragged || moving || document.documentElement.dataset.tabfeedBurnPending);
+    return Boolean(dialog.open || dragged || moving || document.documentElement.dataset.tabfeedBurnPending || document.documentElement.dataset.tabfeedWorkspacePending);
   }
   async function refreshQueue(force = false) {
     if (refreshing || busy() || (!force && document.visibilityState !== 'visible')) return;

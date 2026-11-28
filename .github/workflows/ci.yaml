@@ -1,6 +1,8 @@
 name: CI and security
 on:
+  workflow_call:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -19,6 +21,7 @@ jobs:
         with:
           node-version: '22'
       - run: make test-container
+      - run: make client-test
       - run: bash -n scripts/smoke.sh
       - run: make smoke
       - name: Validate generic extension

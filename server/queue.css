@@ -121,3 +121,12 @@ section.drop-target { border-color: var(--accent); outline: 2px solid var(--focu
 #group-options label:hover { background: var(--subtle); }
 #group-options input { flex: none; accent-color: var(--accent); }
 @media (max-width: 560px) { .group-filter-panel { position: fixed; top: auto; left: .7rem; width: calc(100vw - 1.4rem); } }
+
+.lifecycle-hero { text-align: center; font-size: clamp(.85rem, 1.4vw, 1.05rem); font-weight: 600; color: var(--accent); margin: .65rem 0 .85rem; }
+.workspace-tools { display: inline-flex; align-items: center; gap: .15rem; }
+.tab-presence { color: var(--muted); min-width: 1em; text-align: center; }
+.tab-presence[data-state="open"] { color: var(--teal); }
+.tab-presence[data-state="pinned"] { color: var(--accent); }
+
+.rich-metadata { display: none; color: var(--muted); font-size: .73rem; line-height: 1.5; margin: .25rem 0; overflow-wrap: anywhere; }
+.detailed .rich-metadata:not(:empty) { display: block; }

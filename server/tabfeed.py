@@ -67,7 +67,7 @@ def is_self_url(url, base=None):
     if parsed is None:
         return False
     reserved = parsed.path in ("", "/", "/queue", "/read", "/push", "/move", "/revision",
-                               "/api/burn", "/feed.xml", "/opml.xml", "/queue.css",
+                               "/api/burn", "/api/retained", "/feed.xml", "/opml.xml", "/queue.css",
                                "/tabfeed.svg", "/favicon.ico") or bool(re.fullmatch(r"/feed/[a-z0-9-]+\.xml", parsed.path))
     if not reserved:
         return False
@@ -166,10 +166,17 @@ def apply_snapshot(tabs, base=None):
         }
         if old.get("manual_group"):
             item["manual_group"] = old["manual_group"]
-        description = clean_text(t.get("description"), 1000) or old.get("description", "")
+        for field, limit in {"description": 1000, "canonical": 2048, "author": 300,
+                             "publisher": 300, "content_type": 120, "published": 80,
+                             "modified": 80, "keywords": 1000, "headings": 1000,
+                             "language": 40}.items():
+            value = clean_text(t.get(field), limit)
+            if field == "canonical" and web_url(value) is None:
+                value = ""
+            value = value or clean_text(old.get(field), limit)
+            if value and (field != "canonical" or web_url(value) is not None):
+                item[field] = value
         favicon = safe_favicon(t.get("favicon")) or safe_favicon(old.get("favicon"))
-        if description:
-            item["description"] = description
         if favicon:
             item["favicon"] = favicon
         new[url] = item
@@ -279,6 +286,7 @@ def build_queue(token_q):
            "<meta name='robots' content='noindex,nofollow,noarchive'>",
            f"<meta name='tabfeed-csrf' content='{csrf_token()}'>",
            "<meta name='tabfeed-burn-api' content='1'>",
+           "<meta name='tabfeed-workspace-api' content='1'>",
            "<link rel='icon' type='image/svg+xml' href='tabfeed.svg'>",
            "<link rel='stylesheet' href='queue.css'></head><body>",
            f"<header><div class='toolbar'><h1><img class='brand-logo' src='tabfeed.svg' alt='' width='32' height='32'>Tab Feed</h1><span id='queue-count'>{len(rows)} unread · {len(groups)} groups</span>"
@@ -290,21 +298,23 @@ def build_queue(token_q):
     for url, _ in rows:
         out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
     out.append("<button class='burn' type='submit' title='Remove all links from the reading queue and RSS feeds'>🔥 Burn all</button></form>")
-    out.append("</div><div class='filters'><input id='search' type='search' placeholder='Search titles, URLs, descriptions or groups… (/)' aria-label='Search links' autocomplete='off'>"
+    out.append("</div><h3 class='lifecycle-hero'>Capture → Close → Search → Organize → Revisit → 🔥 Burn</h3><div class='filters'><input id='search' type='search' placeholder='Search titles, URLs, descriptions or groups… (/)' aria-label='Search links' autocomplete='off'>"
                "<details id='group-filter' class='group-filter'><summary id='group-filter-label'>All groups</summary>"
                "<div class='group-filter-panel'><div class='group-filter-actions'><button id='groups-all' type='button'>Select all</button><button id='groups-none' type='button'>Clear all</button></div><div id='group-options' role='group' aria-label='Visible groups'>")
     for name in sorted(groups, key=str.casefold):
-        out.append(f"<label><input type='checkbox' value='{html_escape(name, quote=True)}' checked> <span>{html_escape(name)}</span></label>")
+        escaped_name = html_escape(name, quote=True)
+        out.append("<label><input type='checkbox' value='{}' checked> <span>{}</span></label>".format(escaped_name, html_escape(name)))
     out.append("</div></div></details><select id='sort-links' aria-label='Sort links'><option value='recent'>Newest first</option><option value='title'>Title A–Z</option></select>"
                "<select id='view-mode' aria-label='Link display'><option value='compact'>Compact</option><option value='detailed'>Detailed</option></select>"
                "<button id='clear-filters' type='button'>Reset filters</button><button id='collapse-all' type='button'>Collapse all</button><button id='expand-all' type='button'>Expand all</button></div>"
                "<div class='queue-status'><span class='meta' id='matches' aria-live='polite'></span><span class='meta' id='live-status' role='status'>Live updates</span><span class='meta' id='action-status' role='status'></span></div>"
-               "<div class='meta'>Close tabs without losing links. 🔥 Burn removes links from the queue and RSS feeds; with extension 1.2 and site access it also closes matching unpinned tabs in the same browser container. Pinned tabs stay open. Bulk burns are disabled while filtering. Move links with ↪ or drag to a group.</div></header>"
+               )
+    out.append("<div class='meta'>Close tabs without losing links. 🔥 Burn removes links from the queue and RSS feeds; with extension 1.2 or later and site access it also closes matching unpinned tabs in the same browser container. Pinned tabs stay open. Bulk burns are disabled while filtering. Move links with ↪ or drag to a group. Close and Ungroup retain links; browser controls require extension 1.3.</div></header>"
                f"<main data-revision='{revision}'>")
     for name in sorted(groups, key=str.casefold):
         entries = groups[name]
         out.append(f"<section data-name='{html_escape(name, quote=True)}' data-tone='{group_tone(name)}'><div class='group'><h2><button class='collapse-group' type='button' aria-expanded='true'><span class='chevron' aria-hidden='true'>▾</span> {html_escape(name)} ({len(entries)})</button></h2>"
-                   f"<div class='group-tools'><span class='meta visible-count'></span><button type='button' class='expand' aria-pressed='false' aria-label='Maximize group' title='Maximize group'>↗</button><form class='bulk' method='post' action='{action}'>{csrf}")
+                   f"<div class='group-tools'><span class='meta visible-count'></span><span class='workspace-tools' hidden><button type='button' data-workspace='close-group' title='Close matching unpinned browser tabs; retain links'>Close tabs</button><button type='button' data-workspace='ungroup-group' title='Ungroup matching browser tabs; retain links'>Ungroup</button></span><button type='button' class='expand' aria-pressed='false' aria-label='Maximize group' title='Maximize group'>↗</button><form class='bulk' method='post' action='{action}'>{csrf}")
         for url, _ in entries:
             out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
         out.append("<button class='burn' type='submit' title='Remove all links in this group from the queue'>🔥 Burn group</button></form></div></div><ul tabindex='0' aria-label='Group links'>")
@@ -320,9 +330,14 @@ def build_queue(token_q):
             icon_html = (f"<img class='link-icon' src='{html_escape(icon, quote=True)}' alt='' width='16' height='16' loading='lazy'>"
                          if icon else "<span class='link-icon icon-placeholder' aria-hidden='true'>·</span>")
             description = html_escape(item.get("description", ""))
+            labels = (("Type", "content_type"), ("Author", "author"), ("Publisher", "publisher"),
+                      ("Published", "published"), ("Updated", "modified"), ("Topics", "keywords"),
+                      ("Headings", "headings"), ("Language", "language"), ("Canonical", "canonical"))
+            metadata_html = " · ".join(html_escape(label + ": " + item[key]) for label, key in labels if item.get(key))
             out.append(f"<li><span class='drag-handle' draggable='true' title='Drag to another group' aria-hidden='true'>⠿</span>"
                        f"{icon_html}<div class='link-content'><span class='link-title' title='{title_attr}'>{link}</span><small title='{safe_url}'>{safe_url}</small>"
-                       f"<p class='description'>{description}</p></div><div class='row-actions'>"
+                       f"<p class='description'>{description}</p><p class='rich-metadata'>{metadata_html}</p></div><div class='row-actions'>"
+                       "<span class='workspace-tools' hidden><span class='tab-presence' role='img' aria-label='Browser status unknown'>·</span><button type='button' data-workspace='close' aria-label='Close browser tabs, keep link' title='Close browser tabs, keep link'>×</button><button type='button' data-workspace='ungroup' aria-label='Ungroup browser tabs' title='Ungroup browser tabs'>⊟</button></span>"
                        "<button class='move-link' type='button' aria-label='Move link to group' title='Move link to group'>↪</button>"
                        f"<form method='post' action='{action}'>{csrf}"
                        f"<input type='hidden' name='url' value='{safe_url}'>"
@@ -423,8 +438,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
-        if u.path == "/api/burn":
-            return self._api_burn()
+        if u.path in ("/api/burn", "/api/retained"):
+            return self._api_burn(retain=u.path == "/api/retained")
         if u.path not in ("/push", "/read", "/move"):
             return self._send(404, "not found\n")
         if not self._authorized(qs):
@@ -496,11 +511,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _api_burn(self):
-        """Extension-only authenticated burn. Return a durable, exact acknowledgement."""
+    def _api_burn(self, retain=False):
+        """Authenticate an extension burn or verify already-retained links."""
         # Extension background fetches have host permission. Ordinary cross-origin
         # web pages cannot send the custom header: this route does not enable CORS.
-        if self.headers.get("X-TabFeed-Action") != "burn" or (TOKEN and not hmac.compare_digest(
+        if self.headers.get("X-TabFeed-Action") != ("retain" if retain else "burn") or (TOKEN and not hmac.compare_digest(
                 self.headers.get("Authorization", "").encode(), ("Bearer " + TOKEN).encode())):
             return self._send(403, "forbidden\n")
         if self.headers.get_content_type() != "application/json":
@@ -512,13 +527,16 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(n).decode("utf-8"))
             provided, urls = payload["csrf"], payload["urls"]
             if not isinstance(provided, str) or not hmac.compare_digest(provided.encode(), csrf_token().encode()):
-                return self._send(403, "invalid burn form; refresh the queue and retry\n")
+                return self._send(403, "invalid action form; refresh the queue and retry\n")
             if not isinstance(urls, list) or not urls or len(urls) > 10000 or not all(isinstance(url, str) for url in urls):
                 raise ValueError("invalid urls")
         except (ValueError, KeyError, TypeError, UnicodeError):
             return self._send(400, "bad request\n")
         try:
             with LOCK:
+                if retain:
+                    retained = [url for url in dict.fromkeys(urls) if url in ITEMS and not ITEMS[url].get("read", False)]
+                    return self._send(200, json.dumps({"ok": True, "retained": retained}), "application/json")
                 burned = mark_read(urls)
         except OSError:
             return self._send(500, "state persistence failed\n")

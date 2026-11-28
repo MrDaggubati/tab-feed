@@ -14,6 +14,7 @@ function fixture(extra=[], handler=async()=>({ok:true,burned:[target]})) {
     get:async id=>tabs.find(t=>t.id===id),query:async()=>tabs.slice(),
     update:async(id,opts)=>calls.push(['update',id,opts]),
     create:async opts=>{calls.push(['create',opts]); tabs.push({...opts,id:99});},
+    ungroup:async ids=>{calls.push(['ungroup',...ids]); for(const id of ids) tabs.find(t=>t.id===id).groupId=-1;},
     remove:async id=>{calls.push(['remove',id]); tabs.splice(tabs.findIndex(t=>t.id===id),1);}},
     windows:{update:async(id,opts)=>calls.push(['focus',id,opts])}};
   const fetch=async (url,opts)=>{calls.push(['fetch',url,opts]);const result=await handler(url,opts,tabs);return {ok:true,json:async()=>result};};
@@ -58,4 +59,26 @@ test('burn rejects unauthorized queue and invalid form token before networking',
 test('repeated burns do not close tabs twice',async()=>{
   let requests=0;const f=fixture([tab(2)],async()=>({ok:true,burned:requests++===0?[target]:[]}));
   await Promise.all([f.burn(),f.burn()]);assert.equal(f.calls.filter(c=>c[0]==='remove').length,1);
+});
+
+const work = (f, action, urls=[target], sender=f.sender) => f.ctx.enqueueWorkspace({action,urls,csrf:'a'.repeat(64)},sender);
+test('workspace status counts open pinned and grouped in the current container',async()=>{
+  const f=fixture([tab(2,{groupId:2}),tab(3,{pinned:true}),tab(4,{incognito:true}),tab(5,{cookieStoreId:'other'})]);
+  const r=await work(f,'status');assert.equal(r.states[target].open,2);assert.equal(r.states[target].pinned,1);assert.equal(r.states[target].grouped,1);assert.equal(f.calls.length,0);
+});
+test('close retains saved links and protects pinned and isolated tabs',async()=>{
+  const f=fixture([tab(2),tab(3,{pinned:true}),tab(4,{cookieStoreId:'other'})],async()=>({ok:true,retained:[target]}));
+  const r=await work(f,'close');assert.equal(r.changed,1);assert.equal(f.calls[0][1],cfg.serverUrl+'/api/retained');assert.deepEqual(f.calls.filter(c=>c[0]==='remove').map(c=>c[1]),[2]);
+});
+test('close never proceeds without retained acknowledgement',async()=>{
+  for(const handler of [async()=>({ok:true,retained:[]}),async()=>{throw Error('offline')},async()=>({ok:true,retained:['https://bad.test/']})]){
+    const f=fixture([tab(2)],handler);await work(f,'close');assert.equal(f.calls.filter(c=>c[0]==='remove').length,0);
+  }
+});
+test('ungroup changes native grouping only',async()=>{
+  const f=fixture([tab(2,{groupId:5}),tab(3,{groupId:-1}),tab(4,{groupId:5,pinned:true})],async()=>({ok:true,retained:[target]}));
+  assert.equal((await work(f,'ungroup')).changed,1);assert.deepEqual(f.calls.filter(c=>c[0]==='ungroup').map(c=>c[1]),[2]);assert.equal(f.tabs.length,4);
+});
+test('workspace rejects wrong origin and frame',async()=>{
+  const f=fixture([tab(2)]);assert.equal((await work(f,'close',[target],{...f.sender,frameId:1})).ok,false);assert.equal(f.calls.length,0);
 });

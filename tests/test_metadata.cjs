@@ -35,3 +35,10 @@ test('oversized and non-raster favicon responses are rejected',async()=>{
     assert.equal(await fixture({handler}).ctx.smallFavicon('https://a.test/','https://a.test/icon'),'');
   }
 });
+
+test('page metadata extracts bounded structured fields without page bodies',()=>{
+  const node={textContent:JSON.stringify({'@graph':[{'@type':'Article',description:'Structured description',author:{name:'Writer'},publisher:{name:'Publisher'},keywords:['one','two'],datePublished:'2026-01-01'}]})};
+  const document={documentElement:{lang:'en'},querySelector:s=>s.includes('canonical')?{href:'https://example.org/canonical'}:null,querySelectorAll:s=>s.includes('ld+json')?[node]:[{textContent:'Heading'}]};
+  const result=vm.runInNewContext(source('metadata-page.js'),{document,location:{href:'https://example.org/page'}});
+  assert.equal(result.author,'Writer');assert.equal(result.publisher,'Publisher');assert.equal(result.keywords,'one, two');assert.equal(result.description,'Structured description');assert.equal(result.headings,'Heading');assert.equal(result.canonical,'https://example.org/canonical');
+});

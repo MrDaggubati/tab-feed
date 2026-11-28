@@ -397,6 +397,43 @@ class ServerTest(unittest.TestCase):
         for invalid in ["data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,YQ==", "data:image/png;base64,A", "data:image/png;base64," + "A" * 22000]:
             self.assertEqual(tabfeed.safe_favicon(invalid), "")
 
+    def test_rich_metadata_persists_and_is_escaped(self):
+        url = "https://example.org/rich"
+        self.push([{**tab("Rich", url), "author": "<writer>", "publisher": "Publisher", "keywords": "topic", "canonical": "https://example.org/canonical", "headings": "x" * 1500}])
+        self.push([tab("Rich", url)])
+        item = tabfeed.ITEMS[url]
+        self.assertEqual(item["author"], "<writer>")
+        self.assertEqual(len(item["headings"]), 1000)
+        self.assertIn("Author: &lt;writer&gt;", self.get("/queue"))
+        self.push([{**tab("Bad", "https://example.org/bad"), "canonical": "javascript:alert(1)"}])
+        self.assertNotIn("canonical", tabfeed.ITEMS["https://example.org/bad"])
+
+    def test_workspace_retention_acknowledgement_is_non_destructive(self):
+        url = "https://example.org/article"
+        self.push([tab("One", url, group="Research")])
+        def retained(token=TOKEN):
+            req = urllib.request.Request(self.base + "/api/retained", method="POST",
+                data=json.dumps({"urls": [url, "https://unknown.test/"], "csrf": tabfeed.csrf_token()}).encode(),
+                headers={"Content-Type": "application/json", "X-TabFeed-Action": "retain", "Authorization": "Bearer " + token})
+            with urllib.request.urlopen(req) as response:
+                return json.load(response)
+        self.assertEqual(retained(), {"ok": True, "retained": [url]})
+        self.assertIn("One", self.get("/queue"))
+        self.assertIn("One", self.get("/feed.xml"))
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            retained("wrong")
+        self.assertEqual(err.exception.code, 403)
+        self.burn([url])
+        self.assertEqual(retained()["retained"], [])
+
+    def test_workspace_markup(self):
+        self.push([tab("One", "https://example.org/article")])
+        body = self.get("/queue")
+        self.assertIn("<h3 class='lifecycle-hero'>Capture → Close → Search → Organize → Revisit → 🔥 Burn</h3>", body)
+        for action in ("close", "ungroup", "close-group", "ungroup-group"):
+            self.assertIn("data-workspace='" + action + "'", body)
+        self.assertIn("tabfeed-workspace-api", body)
+
     def test_refuses_non_local_listen_without_token(self):
         old = sys.argv
         sys.argv = ["tabfeed.py", "--host", "0.0.0.0"]

@@ -1,0 +1,12 @@
+{
+  "summary": {
+    "en-US": "Capture, organize, search and revisit browser tabs through a self-hosted reading queue."
+  },
+  "categories": [
+    "tabs",
+    "bookmarks"
+  ],
+  "version": {
+    "license": "MIT"
+  }
+}

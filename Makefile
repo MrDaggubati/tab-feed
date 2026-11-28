@@ -39,13 +39,17 @@ HOST       ?= 127.0.0.1
 BIND       ?= $(if $(REMOTE),0.0.0.0,127.0.0.1)
 SERVER_URL ?= http://$(HOST):$(PORT)
 
-LOCAL      := env -u DOCKER_HOST
+LOCAL      := env -u DOCKER_HOST -u CONTAINER_HOST -u CONTAINER_CONNECTION
+NODE_IMAGE ?= docker.io/library/node:22-bookworm-slim
+WEB_EXT_VERSION ?= 10.7.0
+TOOL_USER = $(if $(findstring podman,$(notdir $(CONTAINER))),--userns=keep-id,--user $(shell id -u):$(shell id -g))
+NODE_RUN = $(LOCAL) $(CONTAINER) run --rm $(TOOL_USER) -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache
 EXT_BUILD  := build/extension
 XPI        ?= $(or $(lastword $(sort $(wildcard dist/signed/*.xpi))),dist/tab-feed.xpi)
 
 .DEFAULT_GOAL := help
 .PHONY: help check-runtime token build run server stop restart logs status url test test-container smoke \
-        client client-lint client-run client-sign client-install clean purge
+        client client-lint client-run client-sign client-install client-update client-publish client-test clean purge
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z_-]+:.*## /{printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -113,23 +117,36 @@ client: token ## Build the extension with SERVER_URL and the token baked in -> d
 	cd $(EXT_BUILD) && zip -qr ../../dist/tab-feed.xpi .
 	@echo "Built dist/tab-feed.xpi for $(SERVER_URL)"
 
-client-lint: client ## Validate the extension with web-ext (needs node/npx)
-	npx --yes web-ext lint --source-dir $(EXT_BUILD)
+client-lint: check-runtime ## Validate the credential-free source extension in a tool container
+	$(NODE_RUN) -v "$(CURDIR)/extension:/workspace:ro" -w /workspace $(NODE_IMAGE) npx --yes web-ext@$(WEB_EXT_VERSION) lint --source-dir /workspace
 
-client-run: client ## Start a throwaway browser profile with the extension loaded (BROWSER=/path/to/waterfox)
+client-test: check-runtime ## Run extension logic tests in a tool container
+	$(NODE_RUN) -v "$(CURDIR)/extension:/workspace/extension:ro" -v "$(CURDIR)/tests:/workspace/tests:ro" -w /workspace $(NODE_IMAGE) sh -c 'node --test tests/*.cjs'
+
+client-run: client ## Start a throwaway browser profile (optional host npx required) with the extension loaded (BROWSER=/path/to/waterfox)
 	@test -n "$(BROWSER)" || { echo "Could not find Waterfox: run make client-run BROWSER=/path/to/waterfox"; exit 1; }
 	npx --yes web-ext run --source-dir $(EXT_BUILD) --firefox=$(BROWSER)
 
 AMO_CHANNEL ?= unlisted
+SIGNED_DIR ?= dist/signed
+AMO_METADATA ?= $(CURDIR)/amo-metadata.json
+ifeq ($(AMO_CHANNEL),listed)
+AMO_METADATA_MOUNT = -v "$(abspath $(AMO_METADATA)):/amo-metadata.json:ro"
+AMO_METADATA_ARGS = --amo-metadata /amo-metadata.json --approval-timeout 0
+endif
 export AMO_JWT_ISSUER AMO_JWT_SECRET
 
-client-sign: ## Sign via addons.mozilla.org (free, unlisted). Signs a copy WITHOUT your token; needs AMO_JWT_ISSUER and AMO_JWT_SECRET
+client-sign: check-runtime ## Sign via addons.mozilla.org (AMO_CHANNEL=unlisted or listed). Signs a copy WITHOUT your token; needs AMO_JWT_ISSUER and AMO_JWT_SECRET
 	@test -n "$$AMO_JWT_ISSUER" -a -n "$$AMO_JWT_SECRET" || { echo "Set AMO_JWT_ISSUER and AMO_JWT_SECRET (addons.mozilla.org > Developer Hub > Manage API Keys)"; exit 1; }
-	rm -rf build/extension-public && mkdir -p build dist
+	rm -rf build/extension-public && mkdir -p build "$(SIGNED_DIR)"
 	cp -r extension build/extension-public
-	@npx --yes web-ext sign --channel $(AMO_CHANNEL) --source-dir build/extension-public --artifacts-dir dist/signed \
-		--api-key "$$AMO_JWT_ISSUER" --api-secret "$$AMO_JWT_SECRET"
-	@echo "Signed. Install dist/signed/*.xpi, then enter the server URL and token in the extension popup (make url prints them)."
+	@WEB_EXT_API_KEY="$$AMO_JWT_ISSUER" WEB_EXT_API_SECRET="$$AMO_JWT_SECRET" \
+		$(NODE_RUN) -e WEB_EXT_API_KEY -e WEB_EXT_API_SECRET $(AMO_METADATA_MOUNT) \
+		-v "$(CURDIR)/build/extension-public:/source:rw" -v "$(abspath $(SIGNED_DIR)):/artifacts:rw" \
+		-w /tmp $(NODE_IMAGE) npx --yes web-ext@$(WEB_EXT_VERSION) sign $(AMO_METADATA_ARGS) --channel $(AMO_CHANNEL) --source-dir /source --artifacts-dir /artifacts
+	@if [ "$(AMO_CHANNEL)" = listed ]; then \
+		echo "Public submission completed. Check AMO Developer Hub for review status."; \
+	else echo "Signing completed. Check $(SIGNED_DIR) for returned artifacts."; fi
 
 client-install: ## Open the newest signed .xpi (or the unsigned one) in the browser (BROWSER=/path/to/waterfox)
 	@test -f "$(XPI)" || { echo "Nothing to install yet: run 'make client' or 'make client-sign'"; exit 1; }
@@ -143,9 +160,25 @@ client-install: ## Open the newest signed .xpi (or the unsigned one) in the brow
 		$(BROWSER) "$$HOME/Downloads/$(notdir $(XPI))"; \
 	else $(BROWSER) $(abspath $(XPI)); fi
 
+
+client-update: ## Validate, sign and open the new extension for local installation
+	$(MAKE) client-lint
+	+@set -eu; mkdir -p dist/signed; \
+		out=$$(mktemp -d dist/signed/local-update.XXXXXX); \
+		$(MAKE) client-sign AMO_CHANNEL=unlisted SIGNED_DIR="$$out"; \
+		set -- "$$out"/*.xpi; \
+		if [ "$$#" -ne 1 ] || [ ! -f "$$1" ]; then \
+			echo "Expected exactly one newly signed XPI in $$out; installation aborted" >&2; exit 1; \
+		fi; \
+		$(MAKE) client-install XPI="$$1"
+
+client-publish: ## Validate and submit the extension for public Mozilla listing
+	$(MAKE) client-lint
+	$(MAKE) client-sign AMO_CHANNEL=listed
+
 clean: ## Remove build output and caches
 	rm -rf build dist tests/__pycache__ server/__pycache__
 
-purge: stop ## Also delete the saved feed state volume and the token
+purge: stop ## DESTRUCTIVE: delete the saved feed state volume and token
 	-$(CONTAINER) volume rm $(VOLUME)
 	rm -f .token

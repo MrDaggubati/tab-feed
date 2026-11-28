@@ -6,15 +6,16 @@
 
 Capture browser tabs, organize them into categories, find them instantly, and burn links when you no longer need them.
 
-**Capture → Close → Search → Revisit → 🔥 Burn**
+<h3 align="center">Capture → Close → Search → Organize → Revisit → 🔥 Burn</h3>
 
 ## How it works
 
 1. **Capture.** The browser extension synchronizes tab titles, URLs and group information with your self-hosted server. Empty and unsupported browser tabs are excluded.
 2. **Close.** Once links appear in the queue, close their browser tabs. The links remain in their groups, even after browser and server restarts.
 3. **Search.** Find saved links by title, URL, description or group on a single page. Filter and sort groups, scroll within each card, collapse or maximize groups, and switch between compact and detailed views.
-4. **Revisit.** Click a saved link to reopen the page. Opening a link does not dismiss it. With extension 1.1 or later, grant site access for your configured server using Save and sync now. Clicking a link focuses an existing matching tab (including pinned tabs and other windows), or opens a new tab if none exists. Without site access or the updated extension, links use normal browser navigation. Modified clicks retain normal browser behaviour.
-5. **🔥 Burn.** Explicitly dismiss links when you no longer need them. Use **🔥 Burn**, **🔥 Burn group** or **🔥 Burn all**. With extension 1.2 and server site access, a successful server acknowledgement also closes matching unpinned tabs in the same Firefox container. Pinned tabs and other containers remain untouched. Without the updated extension, Burn only dismisses links. Read markers prevent synchronization from bringing dismissed links back.
+4. **Organize.** Move retained links between groups or create a group. Close or ungroup matching browser tabs without dismissing saved links using extension 1.3 or later. Pinned tabs and other browser containers are protected. Close and Ungroup act on matching browser tabs for the selected links, not on the native group identity. Group actions apply to visible links only. Ungroup may change automatic categorization on the next sync; manual group overrides remain unchanged.
+5. **Revisit.** Click a saved link to reopen the page. Opening a link does not dismiss it. With extension 1.1 or later, grant site access for your configured server using Save and sync now. Clicking a link focuses an existing matching tab (including pinned tabs and other windows), or opens a new tab if none exists. Without site access or the updated extension, links use normal browser navigation. Modified clicks retain normal browser behaviour.
+6. **🔥 Burn.** Explicitly dismiss links when you no longer need them. Use **🔥 Burn**, **🔥 Burn group** or **🔥 Burn all**. With extension 1.2 or later and server site access, a successful server acknowledgement also closes matching unpinned tabs in the same Firefox container. Pinned tabs and other containers remain untouched. Without the updated extension, Burn only dismisses links. Read markers prevent synchronization from bringing dismissed links back.
 
 Tab Feed is a reading queue, not a live tab mirror or a permanent bookmark manager. RSS and OPML are optional ways to consume the queue. External RSS readers have independent read states.
 
@@ -22,7 +23,7 @@ Tab Feed is a reading queue, not a live tab mirror or a permanent bookmark manag
 
 ## Get Tab Feed
 
-- [Source code and issues](https://github.com/iodevlabs/tab-feed)
+- [Source code](https://github.com/iodevlabs/tab-feed)
 - Firefox Add-ons: search for the published Tab Feed extension.
 - Product article: link to be added when available.
 - Docker Hub: image link and release tag to be added after publication.
@@ -42,7 +43,7 @@ Tab Feed is a reading queue, not a live tab mirror or a permanent bookmark manag
 - Token-based access to feeds and snapshot updates.
 - Makefile-driven local or remote Docker deployment over SSH, configurable host ports, and extension packaging.
 
-Tab Feed exports tab titles, URLs and group information, with optional metadata limited to descriptions and small favicons. It does not collect full page bodies or cookie values. It retains captured URLs independently of browser tab lifetime.
+Tab Feed exports tab titles, URLs and group information, with optional structured metadata (descriptions, authors, publishers, topics, headings, dates, canonical URLs and small favicons). It does not collect full page bodies or cookie values. It retains captured URLs independently of browser tab lifetime.
 
 ## Architecture
 
@@ -67,7 +68,6 @@ Closing a captured tab does not dismiss it. Marking an entry as read hides it fr
 - Docker, or Podman for local deployments.
 - `zip` only if building an extension locally.
 - Waterfox or another compatible Gecko browser. Permanent installation may require a signed extension.
-- Node.js and `npx` only for extension maintainer/development tasks (lint, temporary run, signing).
 - An RSS reader that supports RSS 2.0 and, optionally, OPML import.
 
 Clone this repository and change into its root directory. Run:
@@ -84,7 +84,7 @@ Open the **Reading queue** URL printed by `make url`:
 http://127.0.0.1:8787/queue?token=TOKEN
 ```
 
-Verify that your links are present before closing browser tabs. Click a link to open it without dismissing it. Use **🔥 Burn** to dismiss one entry, **🔥 Burn group** to dismiss a group, or **🔥 Burn all** to clear the queue. With extension 1.2 and site access, matching unpinned tabs in the same browser container close only after server acknowledgement. The visible queue checks for changes every two seconds and preserves filters, view modes and scroll positions during updates. Keep the queue URL private because it contains the token.
+Verify that your links are present before closing browser tabs. Click a link to open it without dismissing it. Use **🔥 Burn** to dismiss one entry, **🔥 Burn group** to dismiss a group, or **🔥 Burn all** to clear the queue. With extension 1.2 or later and site access, matching unpinned tabs in the same browser container close only after server acknowledgement. The visible queue checks for changes every two seconds and preserves filters, view modes and scroll positions during updates. Keep the queue URL private because it contains the token.
 
 RSS and OPML are optional consumption interfaces. The web queue is authoritative for server-side read state.
 
@@ -193,7 +193,7 @@ Edit the category definitions and rebuild the extension to customize the rules. 
 
 ![Tab Feed icon](extension/icons/tabfeed.svg)
 
-Install the published extension from Firefox Add-ons and configure the server URL and token. See [CONTRIBUTING.md](CONTRIBUTING.md) for maintainer build and signing procedures.
+Install the published extension from Firefox Add-ons and configure the server URL and token.
 
 ## Security and privacy
 
@@ -268,31 +268,20 @@ Tab Feed is still in beta. The following items are improvement areas, not implem
 - Tabs closed before a successful sync may not be captured. Verify the queue before closing tabs.
 - Browser compatibility testing, extension permissions review, and reliable signed distribution.
 - Stronger input validation, error reporting, synchronization retry behavior, and collision handling for section slugs.
-- Backup and recovery guidance, automated CI, release packaging, and broader integration tests.
+- Backup and recovery guidance and broader integration tests.
 
 ## Continuous integration
 
 GitHub Actions runs containerized unit and smoke tests, extension linting, Checkov, Bandit, Gitleaks and Trivy. The workflow retains security reports, a container CycloneDX SBOM, generic unsigned extension and scanned image archive. Successful public default-branch builds receive provenance and SBOM attestations. No host Python installation or pip setup is required. Checkov and Bandit run in tool containers. Review scanner image provenance and pin remaining mutable dependencies before treating this pipeline as production-grade.
 
-## Contributing
+## Maintenance and support
 
-Issues, reproducible bug reports, documentation improvements, and patches are welcome. Include the browser version, deployment mode, and relevant sanitized logs when reporting a problem. Never attach real tokens, private URLs, or browser snapshots.
-
-Run `make test` or `make test-container` before submitting server changes. Both run in the container. For extension changes, run `node --test tests/*.cjs`, `make client-lint` and test synchronization in a compatible browser. Use `make smoke` for changes to the deployment or HTTP API when a container runtime is available.
+Tab Feed is independently maintained beta software, provided as-is under the MIT license. External contributions and pull requests are not accepted at this time. Dedicated support, community infrastructure and response-time commitments are not provided. Users may self-host, fork and modify the project under the license.
 
 ## License
 
 Tab Feed is licensed under the [MIT License](LICENSE).
 
-## Maintainer signing
+### Release integrity
 
-Configure the existing OSS GPG key locally (replace `YOUR_KEY_ID`):
-
-```sh
-git config --local user.signingkey YOUR_KEY_ID
-git config --local gpg.format openpgp
-git config --local commit.gpgsign true
-git config --local tag.gpgsign true
-```
-
-GitHub Actions uses OIDC and keyless attestations; do not upload the GPG private key or Mozilla credentials to the CI workflow. Mozilla signing is a separate maintainer operation.
+Tagged releases require a verified maintainer GPG signature and successful CI. Release assets include the scanned container archive, OCI image archive, manifest digest, CycloneDX SBOM, checksums, a Sigstore checksum signature bundle and GitHub build attestations. The XPI build artifact is unsigned for Mozilla; install the Mozilla-signed add-on instead. Registry publication is opt-in and disabled by default.

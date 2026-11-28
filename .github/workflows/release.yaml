@@ -1,0 +1,131 @@
+name: Signed release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify annotated tag against configured maintainer key
+        env:
+          TRUSTED_KEY: ${{ vars.OSS_GPG_PUBLIC_KEY }}
+          TRUSTED_FINGERPRINT: ${{ vars.OSS_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          test -n "$TRUSTED_KEY"
+          [[ "$TRUSTED_FINGERPRINT" =~ ^[A-Fa-f0-9]{40,64}$ ]]
+          export GNUPGHOME=$(mktemp -d)
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$TRUSTED_KEY" | gpg --batch --import
+          status=$(git verify-tag --raw "$GITHUB_REF_NAME" 2>&1) || { echo "$status"; exit 1; }
+          printf '%s\n' "$status" | awk -v fp="${TRUSTED_FINGERPRINT^^}" '$2=="VALIDSIG" && ($3==fp || $NF==fp) {ok=1} END{exit !ok}'
+          test "$(git rev-parse "$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+  quality:
+    needs: verify-tag
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+  release:
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabfeed-build
+          path: artifacts
+      - name: Verify CI artifacts and export OCI layout
+        id: image
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -c SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          gzip -dc tabfeed-image.tar.gz > "$RUNNER_TEMP/tabfeed.tar"
+          skopeo copy docker-archive:"$RUNNER_TEMP/tabfeed.tar" oci:"$RUNNER_TEMP/tabfeed-oci":release
+          skopeo inspect --raw oci:"$RUNNER_TEMP/tabfeed-oci":release > manifest.json
+          digest="sha256:$(sha256sum manifest.json | cut -d' ' -f1)"
+          printf '%s\n' "$digest" > OCI-DIGEST
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          tar -C "$RUNNER_TEMP/tabfeed-oci" -czf tabfeed-oci.tar.gz .
+          sha256sum tabfeed-image.tar.gz tabfeed-oci.tar.gz tab-feed-unsigned.xpi sbom.cdx.json manifest.json OCI-DIGEST > SHA256SUMS
+      - uses: sigstore/cosign-installer@v4.1.0
+      - name: Sign release checksums using GitHub OIDC
+        run: cosign sign-blob --yes --bundle artifacts/SHA256SUMS.sigstore.json artifacts/SHA256SUMS
+      - name: Verify release checksum signature
+        run: |
+          cosign verify-blob --bundle artifacts/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com artifacts/SHA256SUMS
+      - name: Release build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            artifacts/tabfeed-image.tar.gz
+            artifacts/tabfeed-oci.tar.gz
+            artifacts/tab-feed-unsigned.xpi
+            artifacts/SHA256SUMS
+      - name: Release OCI archive SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: artifacts/tabfeed-oci.tar.gz
+          sbom-path: artifacts/sbom.cdx.json
+      - name: Optional registry publication and digest signing
+        if: ${{ vars.RELEASE_PUSH == 'true' }}
+        env:
+          IMAGE: ${{ vars.RELEASE_IMAGE }}
+          REGISTRY_USER: ${{ secrets.RELEASE_REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.RELEASE_REGISTRY_TOKEN }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^[a-zA-Z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$ ]]
+          test -n "$REGISTRY_USER" && test -n "$REGISTRY_TOKEN"
+          registry=${IMAGE%%/*}
+          printf '%s' "$REGISTRY_TOKEN" | skopeo login --username "$REGISTRY_USER" --password-stdin "$registry"
+          printf '%s' "$REGISTRY_TOKEN" | docker login --username "$REGISTRY_USER" --password-stdin "$registry"
+          trap 'skopeo logout "$registry"; docker logout "$registry"' EXIT
+          skopeo copy --preserve-digests oci:"$RUNNER_TEMP/tabfeed-oci":release "docker://$IMAGE:$GITHUB_REF_NAME"
+          actual=$(skopeo inspect --format '{{.Digest}}' "docker://$IMAGE:$GITHUB_REF_NAME")
+          test "$actual" = "$DIGEST"
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@$GITHUB_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST"
+      - name: Optional registry digest provenance
+        if: ${{ vars.RELEASE_PUSH == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ vars.RELEASE_IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+      - name: Optional registry digest SBOM
+        if: ${{ vars.RELEASE_PUSH == 'true' }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ vars.RELEASE_IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: artifacts/sbom.cdx.json
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${args[@]}"
