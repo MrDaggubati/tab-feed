@@ -156,24 +156,32 @@ The default themes include code repositories, Kubernetes and platform engineerin
 
 Edit the category definitions and rebuild the extension to customize the rules. Hostname checks run before keyword checks; the first matching rule within each pass wins.
 
-## Extension signing and distribution
 
-![Tab Feed icon](extension/icons/tabfeed.svg)
+## Firefox extension
 
-The icon is shared by the toolbar and add-on manager.
+![Tab Feed](extension/icons/tabfeed.svg)
 
-A locally generated XPI contains deployment credentials. **Never publish that XPI.**
+Tab Feed is available through Firefox Add-ons.
 
-For a generic signed package, obtain Mozilla Add-ons (AMO) API credentials and provide them securely through the environment as `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`. Then run:
+### Installation
 
-```sh
-make client-sign
-make client-install
-```
+1. Install Tab Feed from Firefox Add-ons.
+2. Deploy your Tab Feed server using `make server`.
+3. Open the extension settings.
+4. Enter your server URL and locally generated authentication token.
+5. Save the configuration.
 
-The signing target uses the source extension with an empty token and requests unlisted signing. Signed artifacts appear in `dist/signed/`. Configure the server URL and token in the extension popup after installation. Signing requires an external Mozilla account and successful review/validation; compatibility and acceptance are not guaranteed.
+Consumers do not need Mozilla API credentials, Node.js, Python, or extension signing tools.
 
-For public listing submission, use `make client-sign AMO_CHANNEL=listed` with maintainer credentials and follow Mozilla review and publication requirements. A successful signing request does not guarantee a public listing.
+### Customization
+
+Tab Feed groups browser tabs using configurable hostname and keyword rules. Hostname rules take precedence over keyword rules. Unmatched tabs appear under `Other`.
+
+The current categorization rules are initial defaults. Runtime category management is a planned improvement.
+
+### Development and publication
+
+Building, signing and publishing the extension are maintainer activities. Refer to [CONTRIBUTING.md](CONTRIBUTING.md) for development and release procedures.
 
 ## Security and privacy
 
