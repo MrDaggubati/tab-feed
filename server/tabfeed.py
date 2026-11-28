@@ -23,102 +23,13 @@ ITEMS = {}          # url -> {title, group, category, first_seen}
 STATE_PATH = "tabfeed-state.json"
 TOKEN = ""
 CSRF_KEY = secrets.token_bytes(32)
+STATE_REVISION = secrets.token_hex(12)
 
 def csrf_token():
     return hmac.new(CSRF_KEY, TOKEN.encode(), hashlib.sha256).hexdigest()
 
-QUEUE_SCRIPT = """
-const search = document.getElementById('search');
-const groups = [...document.querySelectorAll('section')];
-const groupFilter = document.getElementById('group-filter');
-const sort = document.getElementById('sort-links');
-const preferenceKey = 'tabfeed.group-display.v1';
-let saved = {};
-try { saved = JSON.parse(localStorage.getItem(preferenceKey) || '{}') || {}; } catch (_) {}
-const modes = new Map(groups.map(group => [group, ['collapsed','normal','maximized'].includes(saved[group.dataset.name]) ? saved[group.dataset.name] : (groups.length > 8 ? 'collapsed' : 'normal')]));
-function filtering() { return Boolean(search.value.trim() || groupFilter.value); }
-function renderMode(group) {
-  const mode = filtering() && modes.get(group) === 'collapsed' ? 'normal' : modes.get(group);
-  group.classList.toggle('collapsed', mode === 'collapsed');
-  group.classList.toggle('expanded', mode === 'maximized');
-  const collapse = group.querySelector('.collapse-group');
-  collapse.setAttribute('aria-expanded', String(mode !== 'collapsed'));
-  collapse.querySelector('.chevron').textContent = mode === 'collapsed' ? '▸' : '▾';
-  const expand = group.querySelector('.expand');
-  expand.setAttribute('aria-pressed', String(mode === 'maximized'));
-  expand.textContent = mode === 'maximized' ? 'Restore' : 'Maximize';
-}
-function saveModes() {
-  try { localStorage.setItem(preferenceKey, JSON.stringify(Object.fromEntries(groups.map(group => [group.dataset.name, modes.get(group)])))); } catch (_) {}
-}
-function setAll(mode) {
-  groups.forEach(group => { modes.set(group, mode); renderMode(group); });
-  saveModes();
-}
-for (const group of groups) {
-  const list = group.querySelector('ul');
-  [...list.children].forEach((row, index) => { row.dataset.order = index; });
-  group.querySelector('.collapse-group').addEventListener('click', () => {
-    if (filtering()) return;
-    modes.set(group, modes.get(group) === 'collapsed' ? 'normal' : 'collapsed');
-    renderMode(group); saveModes();
-  });
-  group.querySelector('.expand').addEventListener('click', () => {
-    modes.set(group, modes.get(group) === 'maximized' ? 'normal' : 'maximized');
-    renderMode(group); saveModes();
-  });
-}
-document.getElementById('collapse-all').addEventListener('click', () => setAll('collapsed'));
-document.getElementById('expand-all').addEventListener('click', () => setAll('normal'));
-function sortRows() {
-  for (const group of groups) {
-    const list = group.querySelector('ul');
-    const rows = [...list.children];
-    rows.sort((a,b) => sort.value === 'title'
-      ? a.querySelector('.link-title').textContent.localeCompare(b.querySelector('.link-title').textContent)
-      : Number(a.dataset.order) - Number(b.dataset.order));
-    rows.forEach(row => list.appendChild(row));
-    list.scrollTop = 0;
-  }
-}
-
-function filter() {
-  const terms = search.value.toLowerCase().trim().split(/\\s+/).filter(Boolean);
-  let total = 0;
-  for (const group of groups) {
-    let count = 0;
-    for (const row of group.querySelectorAll('li')) {
-      row.hidden = (groupFilter.value !== '' && group.dataset.name !== groupFilter.value) || !terms.every(term => (row.querySelector('.link-title').textContent + ' ' + row.querySelector('small').textContent + ' ' + group.dataset.name).toLowerCase().includes(term));
-      if (!row.hidden) count++;
-    }
-    group.hidden = count === 0;
-    renderMode(group);
-    group.querySelector('.collapse-group').disabled = filtering();
-    group.querySelector('.visible-count').textContent = count + ' shown';
-    total += count;
-  }
-  document.getElementById('collapse-all').disabled = filtering();
-  document.getElementById('matches').textContent = total + ' matching links';
-  document.getElementById('empty-search').hidden = total !== 0;
-  document.querySelectorAll('form.bulk').forEach(form => {
-    form.querySelector('button').disabled = terms.length > 0 || groupFilter.value !== '';
-  });
-}
-search.addEventListener('input', filter);
-groupFilter.addEventListener('change', filter);
-sort.addEventListener('change', sortRows);
-document.getElementById('clear-filters').addEventListener('click', () => {
-  search.value = ''; groupFilter.value = ''; sort.value = 'recent'; sortRows(); filter(); search.focus();
-});
-document.addEventListener('keydown', event => {
-  if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !['INPUT','SELECT','TEXTAREA'].includes(event.target.tagName)) { event.preventDefault(); search.focus(); }
-  if (event.key === 'Escape' && event.target === search) { search.value = ''; filter(); }
-});
-document.querySelectorAll('form.bulk').forEach(form => form.addEventListener('submit', event => {
-  if (!confirm('Mark every link in this scope as read?')) event.preventDefault();
-}));
-filter();
-"""
+# Keep the queue script in a separate source file; the response uses a CSP hash.
+QUEUE_SCRIPT = Path(__file__).with_name("queue.js").read_text(encoding="utf-8")
 QUEUE_SCRIPT_HASH = base64.b64encode(hashlib.sha256(QUEUE_SCRIPT.encode()).digest()).decode()
 
 
@@ -127,47 +38,142 @@ def slug(s):
 
 
 def section(it):
-    return it["group"] or it["category"] or "Other"
+    return it.get("manual_group") or it.get("group") or it.get("category") or "Other"
+
+
+def web_url(value):
+    """Accept only browser-navigable HTTP(S) URLs without embedded credentials."""
+    if not isinstance(value, str) or not value or len(value) > 16384 or any(
+            ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in value):
+        return None
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme in ("http", "https") and parsed.hostname and not parsed.username and not parsed.password:
+            # Accessing port also validates it.
+            _ = parsed.port
+            return parsed
+    except ValueError:
+        pass
+    return None
+
+
+def origin(parsed):
+    return parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
+def is_self_url(url, base=None):
+    """Remove Tab Feed endpoints, including credential-bearing URLs on old aliases."""
+    parsed = web_url(url)
+    if parsed is None:
+        return False
+    reserved = parsed.path in ("", "/", "/queue", "/read", "/push", "/move", "/revision",
+                               "/api/burn", "/feed.xml", "/opml.xml", "/queue.css",
+                               "/tabfeed.svg", "/favicon.ico") or bool(re.fullmatch(r"/feed/[a-z0-9-]+\.xml", parsed.path))
+    if not reserved:
+        return False
+    server = web_url(base)
+    if server is not None and origin(parsed) == origin(server):
+        return True
+    if TOKEN:
+        return any(hmac.compare_digest(value.encode(), TOKEN.encode())
+                   for value in parse_qs(parsed.query).get("token", []))
+    return False
 
 
 def load():
-    global ITEMS
+    global ITEMS, STATE_REVISION
     try:
         with open(STATE_PATH, encoding="utf-8") as f:
             ITEMS = json.load(f)
     except (FileNotFoundError, ValueError):
         ITEMS = {}
+    STATE_REVISION = secrets.token_hex(12)
+    # The configured token identifies legacy self-captured links even before
+    # the first HTTP request supplies the public origin.
+    purge_self_links()
 
 
 def save(items=None):
+    global STATE_REVISION
     d = os.path.dirname(os.path.abspath(STATE_PATH))
     fd, tmp = tempfile.mkstemp(dir=d)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(ITEMS if items is None else items, f)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, STATE_PATH)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(ITEMS if items is None else items, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, STATE_PATH)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    STATE_REVISION = secrets.token_hex(12)
 
 
-def apply_snapshot(tabs):
-    """Merge received tabs into the archive without deleting absent URLs."""
+def commit_items(new):
+    """Commit before publishing changed state or acknowledging an operation."""
     global ITEMS
+    if new != ITEMS:
+        save(new)
+        ITEMS = new
+
+
+def purge_self_links(base=None):
+    commit_items({url: item for url, item in ITEMS.items() if not is_self_url(url, base)})
+
+
+def clean_text(value, limit):
+    if not isinstance(value, str):
+        return ""
+    # Keep text valid for both UTF-8 HTML and XML 1.0 feeds.
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", value).strip()[:limit]
+
+
+def safe_favicon(value):
+    """Accept small, embedded raster icons only. Never fetch remote images on the server."""
+    if not isinstance(value, str) or len(value) > 22000:
+        return ""
+    match = re.fullmatch(r"data:image/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,([A-Za-z0-9+/]+={0,2})", value)
+    if not match:
+        return ""
+    try:
+        data = base64.b64decode(match[2], validate=True)
+    except ValueError:
+        return ""
+    if not data or len(data) > 16384:
+        return ""
+    signatures = {"png": (b"\x89PNG\r\n\x1a\n",), "jpeg": (b"\xff\xd8\xff",),
+                  "gif": (b"GIF87a", b"GIF89a"), "x-icon": (b"\x00\x00\x01\x00",),
+                  "vnd.microsoft.icon": (b"\x00\x00\x01\x00",)}
+    valid = (data.startswith(b"RIFF") and data[8:12] == b"WEBP") if match[1] == "webp" else data.startswith(signatures[match[1]])
+    return value if valid else ""
+
+
+def apply_snapshot(tabs, base=None):
+    """Merge received tabs without deleting absent URLs or overriding manual groups."""
     now = time.time()
-    new = ITEMS.copy()
+    new = {url: item for url, item in ITEMS.items() if not is_self_url(url, base)}
     for t in tabs:
-        url = str(t.get("url", ""))
-        if not url:
+        url = t.get("url", "")
+        if web_url(url) is None or is_self_url(url, base):
             continue
-        old = new.get(url)
-        new[url] = {
-            "title": str(t.get("title") or url),
-            "group": str(t.get("group") or ""),
-            "category": str(t.get("category") or ""),
-            "first_seen": old["first_seen"] if old else now,
-            "read": old.get("read", False) if old else False,
+        old = new.get(url, {})
+        item = {
+            "title": clean_text(t.get("title"), 4096) or url,
+            "group": clean_text(t.get("group"), 256),
+            "category": clean_text(t.get("category"), 256),
+            "first_seen": old.get("first_seen", now),
+            "read": old.get("read", False),
         }
-    save(new)
-    ITEMS = new
+        if old.get("manual_group"):
+            item["manual_group"] = old["manual_group"]
+        description = clean_text(t.get("description"), 1000) or old.get("description", "")
+        favicon = safe_favicon(t.get("favicon")) or safe_favicon(old.get("favicon"))
+        if description:
+            item["description"] = description
+        if favicon:
+            item["favicon"] = favicon
+        new[url] = item
+    commit_items(new)
 
 
 def rfc822(ts):
@@ -200,7 +206,7 @@ def build_feed(base, token_q, only_slug=None):
         out.append(f"<category>{escape(section(i))}</category>")
         if i["group"] and i["category"]:
             out.append(f"<category>{escape(i['category'])}</category>")
-        out.append(f"<description>{escape(section(i))}</description>")
+        out.append(f"<description>{escape(html_escape(i.get('description') or section(i)))}</description>")
         out.append("</item>")
     out.append("</channel></rss>")
     return "\n".join(out)
@@ -208,7 +214,7 @@ def build_feed(base, token_q, only_slug=None):
 
 def build_opml(base, token_q):
     with LOCK:
-        sections = sorted({section(i) for i in ITEMS.values()})
+        sections = sorted({section(i) for i in ITEMS.values() if not i.get("read", False)})
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<opml version="2.0"><head><title>Unread tabs</title></head><body>']
     for s in sections:
@@ -219,18 +225,34 @@ def build_opml(base, token_q):
 
 
 def mark_read(urls):
-    """Persist read state before acknowledging; caller holds LOCK."""
-    global ITEMS
+    """Persist read state and return exactly the URLs newly burned; caller holds LOCK."""
     new = ITEMS.copy()
-    count = 0
-    for url in set(urls):
+    burned = []
+    for url in dict.fromkeys(urls):
         if url in new and not new[url].get("read", False):
             new[url] = {**new[url], "read": True}
-            count += 1
-    if count:
-        save(new)
-        ITEMS = new
-    return count
+            burned.append(url)
+    commit_items(new)
+    return burned
+
+
+def move_links(urls, group):
+    """Apply a manual grouping override, or clear it for automatic grouping."""
+    new = ITEMS.copy()
+    moved = []
+    for url in dict.fromkeys(urls):
+        if url not in new or new[url].get("read", False):
+            continue
+        item = new[url].copy()
+        if group is None:
+            item.pop("manual_group", None)
+        else:
+            item["manual_group"] = group
+        if item != new[url]:
+            new[url] = item
+            moved.append(url)
+    commit_items(new)
+    return moved
 
 
 def group_tone(name):
@@ -245,6 +267,7 @@ def build_queue(token_q):
     with LOCK:
         rows = [(url, item) for url, item in ITEMS.items()
                 if not item.get("read", False)]
+        revision = STATE_REVISION
     groups = {}
     for url, item in sorted(rows, key=lambda row: row[1]["first_seen"], reverse=True):
         groups.setdefault(section(item), []).append((url, item))
@@ -253,49 +276,66 @@ def build_queue(token_q):
     out = ["<!doctype html><html lang='en'><head><meta charset='utf-8'>",
            "<meta name='viewport' content='width=device-width, initial-scale=1'>",
            "<title>Tab Feed — Reading queue</title>",
+           "<meta name='robots' content='noindex,nofollow,noarchive'>",
+           f"<meta name='tabfeed-csrf' content='{csrf_token()}'>",
+           "<meta name='tabfeed-burn-api' content='1'>",
+           "<link rel='icon' type='image/svg+xml' href='tabfeed.svg'>",
            "<link rel='stylesheet' href='queue.css'></head><body>",
-           f"<header><div class='toolbar'><h1>Tab Feed</h1><span>{len(rows)} unread · {len(groups)} groups</span>"
+           f"<header><div class='toolbar'><h1><img class='brand-logo' src='tabfeed.svg' alt='' width='32' height='32'>Tab Feed</h1><span id='queue-count'>{len(rows)} unread · {len(groups)} groups</span>"
            f"<a href='{html_escape('/queue' + token_q, quote=True)}'>Refresh</a> "
            f"<a href='{html_escape('/feed.xml' + token_q, quote=True)}'>RSS</a> "
            f"<a href='{html_escape('/opml.xml' + token_q, quote=True)}'>OPML</a>"]
-    if rows:
-        out.append(f"<form class='bulk' method='post' action='{action}'>{csrf}")
-        for url, _ in rows:
-            out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
-        out.append("<button type='submit'>Mark all as read</button></form>")
-    out.append("</div><div class='filters'><input id='search' type='search' placeholder='Search titles, URLs or groups… (/)' aria-label='Search links' autocomplete='off'>"
+    hidden = "" if rows else " hidden"
+    out.append(f"<form id='burn-all-form' class='bulk' method='post' action='{action}'{hidden}>{csrf}")
+    for url, _ in rows:
+        out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
+    out.append("<button class='burn' type='submit' title='Remove all links from the reading queue and RSS feeds'>🔥 Burn all</button></form>")
+    out.append("</div><div class='filters'><input id='search' type='search' placeholder='Search titles, URLs, descriptions or groups… (/)' aria-label='Search links' autocomplete='off'>"
                "<select id='group-filter' aria-label='Filter by group'><option value=''>All groups</option>")
     for name in sorted(groups, key=str.casefold):
         out.append(f"<option value='{html_escape(name, quote=True)}'>{html_escape(name)}</option>")
     out.append("</select><select id='sort-links' aria-label='Sort links'><option value='recent'>Newest first</option><option value='title'>Title A–Z</option></select>"
+               "<select id='view-mode' aria-label='Link display'><option value='compact'>Compact</option><option value='detailed'>Detailed</option></select>"
                "<button id='clear-filters' type='button'>Reset filters</button><button id='collapse-all' type='button'>Collapse all</button><button id='expand-all' type='button'>Expand all</button></div>"
-               "<div class='meta' id='matches' aria-live='polite'></div><div class='meta'>Bulk actions are disabled while filtering. Links focus an existing tab when the updated extension is enabled; otherwise they open in a new tab.</div></header><main>")
+               "<div class='queue-status'><span class='meta' id='matches' aria-live='polite'></span><span class='meta' id='live-status' role='status'>Live updates</span><span class='meta' id='action-status' role='status'></span></div>"
+               "<div class='meta'>Close tabs without losing links. 🔥 Burn removes links from the queue and RSS feeds; with extension 1.2 and site access it also closes matching unpinned tabs in the same browser container. Pinned tabs stay open. Bulk burns are disabled while filtering. Move links with ↪ or drag to a group.</div></header>"
+               f"<main data-revision='{revision}'>")
     for name in sorted(groups, key=str.casefold):
         entries = groups[name]
         out.append(f"<section data-name='{html_escape(name, quote=True)}' data-tone='{group_tone(name)}'><div class='group'><h2><button class='collapse-group' type='button' aria-expanded='true'><span class='chevron' aria-hidden='true'>▾</span> {html_escape(name)} ({len(entries)})</button></h2>"
-                   f"<div class='group-tools'><span class='meta visible-count'></span><button type='button' class='expand' aria-pressed='false'>Maximize</button><form class='bulk' method='post' action='{action}'>{csrf}")
+                   f"<div class='group-tools'><span class='meta visible-count'></span><button type='button' class='expand' aria-pressed='false' aria-label='Maximize group' title='Maximize group'>↗</button><form class='bulk' method='post' action='{action}'>{csrf}")
         for url, _ in entries:
             out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
-        out.append("<button type='submit'>Read group</button></form></div></div><ul tabindex='0' aria-label='Group links'>")
+        out.append("<button class='burn' type='submit' title='Remove all links in this group from the queue'>🔥 Burn group</button></form></div></div><ul tabindex='0' aria-label='Group links'>")
         for url, item in entries:
             safe_url = html_escape(url, quote=True)
             title = html_escape(item["title"])
             title_attr = html_escape(item["title"], quote=True)
-            try:
-                parsed = urlparse(url)
-                clickable = parsed.scheme in ("http", "https") and bool(parsed.hostname)
-            except ValueError:
-                clickable = False
+            parsed = web_url(url)
+            clickable = parsed is not None
             link = (f"<a data-tabfeed-revisit href='{safe_url}' target='_blank' rel='noopener noreferrer'>{title}</a>"
                     if clickable else title)
-            out.append(f"<li><div><span class='link-title' title='{title_attr}'>{link}</span><small title='{safe_url}'>{safe_url}</small></div>"
+            icon = safe_favicon(item.get("favicon"))
+            icon_html = (f"<img class='link-icon' src='{html_escape(icon, quote=True)}' alt='' width='16' height='16' loading='lazy'>"
+                         if icon else "<span class='link-icon icon-placeholder' aria-hidden='true'>·</span>")
+            description = html_escape(item.get("description", ""))
+            out.append(f"<li><span class='drag-handle' draggable='true' title='Drag to another group' aria-hidden='true'>⠿</span>"
+                       f"{icon_html}<div class='link-content'><span class='link-title' title='{title_attr}'>{link}</span><small title='{safe_url}'>{safe_url}</small>"
+                       f"<p class='description'>{description}</p></div><div class='row-actions'>"
+                       "<button class='move-link' type='button' aria-label='Move link to group' title='Move link to group'>↪</button>"
                        f"<form method='post' action='{action}'>{csrf}"
                        f"<input type='hidden' name='url' value='{safe_url}'>"
-                       "<button type='submit' aria-label='Mark as read'>Read</button></form></li>")
+                       "<button class='burn burn-one' type='submit' aria-label='Burn link' title='Burn link — remove from the queue and RSS feeds; close matching unpinned tabs with the extension'>🔥</button></form></div></li>")
         out.append("</ul></section>")
     out.append("</main><p id='empty-search' hidden>No matching links.</p>")
-    if not groups:
-        out.append("<p>No unread tabs.</p>")
+    empty_hidden = " hidden" if groups else ""
+    out.append(f"<p id='empty-queue'{empty_hidden}>No unread tabs.</p>")
+    out.append("<dialog id='move-dialog' aria-labelledby='move-title'><form id='move-form' method='dialog'><h2 id='move-title'>Move link to group</h2>"
+               "<p id='move-link-title' class='meta'></p><label for='move-target'>Existing group</label><select id='move-target'></select>"
+               "<label for='move-new'>Or create a group</label><input id='move-new' type='text' maxlength='120' placeholder='New group name'>"
+               "<p class='meta'>Manual assignments survive synchronization and do not change browser tab groups.</p>"
+               "<p id='move-error' role='status'></p><div class='dialog-actions'><button id='move-auto' type='button'>Use automatic group</button>"
+               "<button id='move-cancel' type='button'>Cancel</button><button type='submit' class='primary'>Move</button></div></form></dialog>")
     out.append(f"<script>{QUEUE_SCRIPT}</script></body></html>")
     return "\n".join(out)
 
@@ -308,11 +348,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        path = urlparse(self.path).path
+        if TOKEN and (path in ("/push", "/feed.xml", "/opml.xml") or path.startswith("/feed/")):
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'sha256-{QUEUE_SCRIPT_HASH}'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'sha256-{QUEUE_SCRIPT_HASH}'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -327,6 +370,8 @@ class Handler(BaseHTTPRequestHandler):
         return f"{proto}://{self.headers.get('Host', 'localhost')}"
 
     def do_OPTIONS(self):
+        if urlparse(self.path).path != "/push" or not TOKEN:
+            return self._send(403, "forbidden\n")
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -336,6 +381,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
+        if u.path in ("/tabfeed.svg", "/favicon.ico"):
+            # Reuse the extension icon in source checkouts and packaged images.
+            icon = Path(__file__).with_name("tabfeed.svg")
+            if not icon.is_file():
+                icon = Path(__file__).resolve().parent.parent / "extension" / "icons" / "tabfeed.svg"
+            return self._send(200, icon.read_text(encoding="utf-8"), "image/svg+xml")
         if u.path == "/queue.css":
             # Public static asset contains no deployment data or credentials.
             return self._send(200, Path(__file__).with_name("queue.css").read_text(encoding="utf-8"), "text/css; charset=utf-8")
@@ -345,6 +396,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, f"tabfeed running, {n} tabs\n")
         if not self._authorized(qs):
             return self._send(403, "forbidden\n")
+        # Clean existing self-captures on authenticated reads, including links
+        # stored with a previous token but the same public server origin.
+        try:
+            with LOCK:
+                purge_self_links(self._base())
+                revision = STATE_REVISION
+        except OSError:
+            return self._send(500, "state persistence failed\n")
+        if u.path == "/revision":
+            return self._send(200, json.dumps({"revision": revision, "merge": True}), "application/json")
         token_q = "?" + urlencode({"token": TOKEN}) if TOKEN else ""
         if u.path in ("/", "/queue"):
             return self._send(200, build_queue(token_q), "text/html; charset=utf-8")
@@ -361,12 +422,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
-        if u.path not in ("/push", "/read"):
+        if u.path == "/api/burn":
+            return self._api_burn()
+        if u.path not in ("/push", "/read", "/move"):
             return self._send(404, "not found\n")
         if not self._authorized(qs):
             return self._send(403, "forbidden\n")
-        if u.path == "/read":
-            return self._read(qs)
+        if u.path in ("/read", "/move"):
+            return self._form_action(u.path)
         try:
             n = int(self.headers.get("Content-Length", "0"))
             if n < 0 or n > 10_000_000:
@@ -375,17 +438,17 @@ class Handler(BaseHTTPRequestHandler):
             tabs = payload["tabs"]
             if not isinstance(tabs, list) or not all(isinstance(t, dict) for t in tabs):
                 raise ValueError("tabs must be a list")
-        except Exception as e:
-            return self._send(400, f"bad request: {e}\n")
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            return self._send(400, "bad request\n")
         try:
             with LOCK:
-                apply_snapshot(tabs)
+                apply_snapshot(tabs, self._base())
                 count = len(ITEMS)
         except OSError:
             return self._send(500, "state persistence failed\n")
         self._send(200, json.dumps({"ok": True, "tabs": count}), "application/json")
 
-    def _read(self, qs):
+    def _form_action(self, path):
         # Reject cross-site form submissions, including tokenless loopback mode.
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
             return self._send(403, "forbidden\n")
@@ -408,21 +471,57 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(provided.encode(), csrf_token().encode()):
                 return self._send(403, "invalid read form; refresh the queue and retry\n")
             urls = form.get("url", [])
-            if not urls:
-                return self._send(400, "missing url\n")
+            if not urls or len(urls) > 10000:
+                return self._send(400, "missing or too many urls\n")
+            group = None
+            if path == "/move" and form.get("automatic") != ["1"]:
+                group = (form.get("group") or [""])[0].strip()
+                if not group or len(group) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in group):
+                    return self._send(400, "invalid group name\n")
         except (ValueError, UnicodeError):
             return self._send(400, "bad request\n")
         try:
             with LOCK:
-                mark_read(urls)
+                changed = move_links(urls, group) if path == "/move" else mark_read(urls)
         except OSError:
             return self._send(500, "state persistence failed\n")
+        if self.headers.get("Accept") == "application/json":
+            key = "moved" if path == "/move" else "burned"
+            return self._send(200, json.dumps({"ok": True, key: changed}), "application/json")
         self.send_response(303)
         self.send_header("Location", "/queue" + ("?" + urlencode({"token": TOKEN}) if TOKEN else ""))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _api_burn(self):
+        """Extension-only authenticated burn. Return a durable, exact acknowledgement."""
+        # Extension background fetches have host permission. Ordinary cross-origin
+        # web pages cannot send the custom header: this route does not enable CORS.
+        if self.headers.get("X-TabFeed-Action") != "burn" or (TOKEN and not hmac.compare_digest(
+                self.headers.get("Authorization", "").encode(), ("Bearer " + TOKEN).encode())):
+            return self._send(403, "forbidden\n")
+        if self.headers.get_content_type() != "application/json":
+            return self._send(415, "expected JSON\n")
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            if n < 0 or n > 10_000_000:
+                return self._send(413, "too large\n")
+            payload = json.loads(self.rfile.read(n).decode("utf-8"))
+            provided, urls = payload["csrf"], payload["urls"]
+            if not isinstance(provided, str) or not hmac.compare_digest(provided.encode(), csrf_token().encode()):
+                return self._send(403, "invalid burn form; refresh the queue and retry\n")
+            if not isinstance(urls, list) or not urls or len(urls) > 10000 or not all(isinstance(url, str) for url in urls):
+                raise ValueError("invalid urls")
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            return self._send(400, "bad request\n")
+        try:
+            with LOCK:
+                burned = mark_read(urls)
+        except OSError:
+            return self._send(500, "state persistence failed\n")
+        return self._send(200, json.dumps({"ok": True, "burned": burned}), "application/json")
 
     def log_message(self, fmt, *args):
         pass

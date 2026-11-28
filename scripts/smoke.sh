@@ -41,11 +41,21 @@ curl -fs "$BASE/feed.xml?token=$TOKEN" | grep -q '<title>Alpha</title>' || fail 
 echo "ok: closed tab retained"
 
 curl -fs "$BASE/queue?token=$TOKEN" | grep -q 'Alpha' || fail "closed tab missing from queue"
-curl -fs -L --data-urlencode 'url=https://example.org/a' "$BASE/read?token=$TOKEN" >/dev/null
+CSRF=$(curl -fs "$BASE/queue?token=$TOKEN" | sed -n "s/.*name='csrf' value='\([^']*\)'.*/\1/p" | head -n 1)
+[ -n "$CSRF" ] || fail "missing read form token"
+curl -fs -L -H 'Origin: null' -H 'Sec-Fetch-Site: same-origin' --data-urlencode "csrf=$CSRF" --data-urlencode 'url=https://example.org/a' "$BASE/read?token=$TOKEN" >/dev/null
 curl -fs "$BASE/feed.xml?token=$TOKEN" | grep -q '<title>Alpha</title>' && fail "read tab still in feed"
 curl -fs -X POST -H 'Content-Type: text/plain' "$BASE/push?token=$TOKEN" \
   -d '{"tabs":[{"title":"Alpha","url":"https://example.org/a","group":"Research"}]}' >/dev/null
 curl -fs "$BASE/queue?token=$TOKEN" | grep -q 'Alpha' && fail "read tab resurrected"
 echo "ok: read state survives synchronization"
+
+# Verify manual group persistence and self-capture cleanup.
+curl -fs -H 'Accept: application/json' --data-urlencode "csrf=$CSRF" --data-urlencode 'url=https://example.org/b' --data-urlencode 'group=Manual Research' "$BASE/move?token=$TOKEN" | grep -q '"ok": true' || fail "move failed"
+curl -fs -H 'Content-Type: text/plain' "$BASE/push?token=$TOKEN" -d '{"tabs":[{"title":"Beta","url":"https://example.org/b","group":"Original"}]}' >/dev/null
+curl -fs "$BASE/feed/manual-research.xml?token=$TOKEN" | grep -q '<title>Beta</title>' || fail "manual group overwritten"
+curl -fs "$BASE/revision?token=$TOKEN" | grep -q '"revision"' || fail "missing revision"
+curl -fs -H 'Content-Type: application/json' -H 'X-TabFeed-Action: burn' -H "Authorization: Bearer $TOKEN" "$BASE/api/burn" -d "{\"csrf\":\"$CSRF\",\"urls\":[\"https://example.org/b\"]}" | grep -q 'https://example.org/b' || fail "burn acknowledgement missing"
+echo "ok: manual group and burn acknowledgement"
 
 echo "smoke test passed"

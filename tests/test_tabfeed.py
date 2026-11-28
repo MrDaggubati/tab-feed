@@ -1,4 +1,5 @@
 import json, os, sys, tempfile, threading, unittest
+from unittest.mock import patch
 import urllib.error, urllib.request
 from urllib.parse import urlencode
 import xml.dom.minidom
@@ -165,13 +166,25 @@ class ServerTest(unittest.TestCase):
         with urllib.request.urlopen(self.base + "/queue.css") as response:
             self.assertEqual(response.headers.get_content_type(), "text/css")
             css = response.read().decode()
-        for value in ("overflow-y:auto", "height: 24rem", "prefers-color-scheme: dark", "--group-accent"):
+        for value in ("overflow-y:auto", "--group-height: 24rem", "prefers-color-scheme: dark", "--group-accent"):
             self.assertIn(value, css)
         self.assertNotIn(TOKEN, css)
         with urllib.request.urlopen(self.base + "/queue?token=" + TOKEN) as response:
             self.assertIn("style-src 'self'", response.headers["Content-Security-Policy"])
         self.assertEqual(tabfeed.group_tone("Other"), "slate")
         self.assertEqual(tabfeed.group_tone("Research"), tabfeed.group_tone("research"))
+
+    def test_queue_branding_burn_controls_and_compact_layout(self):
+        self.push([tab("One", "https://a.test/1", group="Research")])
+        with urllib.request.urlopen(self.base + "/queue?token=" + TOKEN) as response:
+            body = response.read().decode()
+            self.assertIn("img-src 'self'", response.headers["Content-Security-Policy"])
+            self.assertIn("noindex", response.headers["X-Robots-Tag"])
+        for value in ("class='brand-logo'", "rel='icon'", "🔥 Burn group", "aria-label='Burn link'", "ResizeObserver", "gridRowEnd"):
+            self.assertIn(value, body)
+        with urllib.request.urlopen(self.base + "/tabfeed.svg") as response:
+            self.assertEqual(response.headers.get_content_type(), "image/svg+xml")
+            self.assertIn("<svg", response.read().decode())
 
     def test_read_survives_resync_and_reload(self):
         url = "https://a.test/1"
@@ -219,7 +232,7 @@ class ServerTest(unittest.TestCase):
         urls = [f"https://a.test/{n}" for n in range(3)]
         self.push([tab(str(n), url, group="Research") for n, url in enumerate(urls)])
         body = self.get("/queue")
-        self.assertIn("Mark all as read", body)
+        self.assertIn("🔥 Burn all", body)
         self.assertIn("id='search'", body)
         self.assertIn(tabfeed.csrf_token(), body)
         self.mark_read(urls[:2], headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"})
@@ -242,6 +255,147 @@ class ServerTest(unittest.TestCase):
         tabfeed.load()
         self.assertIn("Legacy", self.get("/queue"))
         self.assertIn("Legacy", self.get("/feed.xml"))
+
+    def move(self, urls, group=None, automatic=False, headers=None, csrf=None):
+        data = {"url": urls, "csrf": tabfeed.csrf_token() if csrf is None else csrf}
+        if automatic:
+            data["automatic"] = "1"
+        else:
+            data["group"] = group
+        req = urllib.request.Request(f"{self.base}/move?token={TOKEN}",
+            data=urlencode(data, doseq=True).encode(),
+            headers={"Accept": "application/json", **(headers or {})}, method="POST")
+        with urllib.request.urlopen(req) as response:
+            return json.load(response)
+
+    def burn(self, urls, token=TOKEN, csrf=None, headers=None):
+        req = urllib.request.Request(f"{self.base}/api/burn",
+            data=json.dumps({"urls": urls, "csrf": tabfeed.csrf_token() if csrf is None else csrf}).encode(),
+            headers={"Content-Type": "application/json", "X-TabFeed-Action": "burn",
+                     "Authorization": "Bearer " + token, **(headers or {})}, method="POST")
+        with urllib.request.urlopen(req) as response:
+            return json.load(response)
+
+    def test_self_capture_cleanup_and_other_origins_preserved(self):
+        own = self.base + "/queue?token=" + TOKEN
+        old_alias = "http://alias.test:8787/read?token=" + TOKEN
+        old_token = self.base + "/read?token=previous-token"
+        other = "https://unrelated.test/queue?token=unrelated"
+        # Simulate the legacy state already stored before upgrading.
+        with open(tabfeed.STATE_PATH, "w") as f:
+            json.dump({u: {"title": "Legacy", "group": "", "category": "Other", "first_seen": 1}
+                       for u in (own, old_alias, old_token, other)}, f)
+        tabfeed.load()
+        self.assertNotIn(own, tabfeed.ITEMS)
+        self.assertNotIn(old_alias, tabfeed.ITEMS)
+        self.get("/queue")  # authenticated request supplies the public origin
+        self.assertNotIn(old_token, tabfeed.ITEMS)
+        self.push([tab("Self", own), tab("Self alias", old_alias), tab("Old token", old_token),
+                   tab("Blank", "about:blank"), tab("Unsafe", "javascript:alert(1)"), tab("Other", other)])
+        self.assertEqual(list(tabfeed.ITEMS), [other])
+        with open(tabfeed.STATE_PATH) as f:
+            self.assertEqual(list(json.load(f)), [other])
+
+    def test_manual_move_survives_sync_restart_and_can_reset(self):
+        url = "https://a.test/movable"
+        self.push([tab("Move me", url, group="Browser group")])
+        self.assertEqual(self.move([url], "New research")["moved"], [url])
+        self.assertEqual(tabfeed.ITEMS[url]["manual_group"], "New research")
+        self.push([tab("Renamed", url, group="Changed browser group")])
+        tabfeed.ITEMS = {}
+        tabfeed.load()
+        self.assertIn("New research (1)", self.get("/queue"))
+        self.assertIn("Renamed", self.get("/feed/new-research.xml"))
+        self.assertNotIn("Renamed", self.get("/feed/changed-browser-group.xml"))
+        self.assertEqual(self.move([url], automatic=True)["moved"], [url])
+        self.assertNotIn("manual_group", tabfeed.ITEMS[url])
+        self.assertIn("Changed browser group (1)", self.get("/queue"))
+
+    def test_move_rejects_bad_names_cross_site_and_csrf(self):
+        url = "https://a.test/movable"
+        self.push([tab("Move me", url, group="Original")])
+        for group, headers, csrf, status in [("", {}, None, 400), ("a" * 121, {}, None, 400),
+                ("New", {"Sec-Fetch-Site": "cross-site"}, None, 403), ("New", {}, "wrong", 403)]:
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.move([url], group, headers=headers, csrf=csrf)
+            self.assertEqual(cm.exception.code, status)
+        self.assertEqual(tabfeed.section(tabfeed.ITEMS[url]), "Original")
+        self.burn([url])
+        self.assertEqual(self.move([url], "New")["moved"], [])
+        self.assertTrue(tabfeed.ITEMS[url]["read"])
+
+    def test_burn_api_acknowledges_only_newly_read_links(self):
+        a, b = "https://a.test/1", "https://a.test/2"
+        self.push([tab("One", a), tab("Two", b)])
+        self.assertEqual(self.burn([a, a, "https://a.test/unknown"]), {"ok": True, "burned": [a]})
+        with open(tabfeed.STATE_PATH) as f:
+            state = json.load(f)
+        self.assertTrue(state[a]["read"])
+        self.assertFalse(state[b]["read"])
+        self.assertEqual(self.burn([a])["burned"], [])
+        self.push([tab("One", a)])
+        self.assertNotIn("One", self.get("/feed.xml"))
+        self.assertIn("Two", self.get("/feed.xml"))
+
+    def test_burn_api_rejects_missing_auth_and_failed_persistence(self):
+        url = "https://a.test/1"
+        self.push([tab("One", url)])
+        for kwargs in [{"token": "wrong"}, {"csrf": "wrong"}, {"headers": {"X-TabFeed-Action": "other"}}]:
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.burn([url], **kwargs)
+            self.assertEqual(cm.exception.code, 403)
+        with patch.object(tabfeed, "save", side_effect=OSError("test write failure")):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.burn([url])
+            self.assertEqual(cm.exception.code, 500)
+        self.assertFalse(tabfeed.ITEMS[url]["read"])
+        req = urllib.request.Request(self.base + "/api/burn", method="OPTIONS",
+                                     headers={"Origin": "https://evil.test"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req)
+        self.assertEqual(cm.exception.code, 403)
+        self.assertIsNone(cm.exception.headers.get("Access-Control-Allow-Origin"))
+
+    def test_revision_changes_only_when_queue_state_changes(self):
+        item = tab("One", "https://a.test/1", group="Research")
+        before = json.loads(self.get("/revision"))["revision"]
+        self.push([item])
+        after = json.loads(self.get("/revision"))["revision"]
+        self.assertNotEqual(before, after)
+        self.assertIn("data-revision='" + after + "'", self.get("/queue"))
+        self.push([item])
+        self.assertEqual(json.loads(self.get("/revision"))["revision"], after)
+        self.move([item["url"]], "New group")
+        moved = json.loads(self.get("/revision"))["revision"]
+        self.assertNotEqual(after, moved)
+        self.burn([item["url"]])
+        self.assertNotEqual(json.loads(self.get("/revision"))["revision"], moved)
+        self.assertEqual(self.status("/revision"), 403)
+        with urllib.request.urlopen(self.base + "/queue?token=" + TOKEN) as response:
+            self.assertIsNone(response.headers.get("Access-Control-Allow-Origin"))
+            self.assertIn("connect-src 'self'", response.headers["Content-Security-Policy"])
+
+    def test_metadata_is_escaped_bounded_and_preserved_on_base_sync(self):
+        icon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/lkAAAAASUVORK5CYII="
+        url = "https://a.test/1"
+        item = {**tab("One", url, group="Research"), "description": "Meta <script>alert(1)</script> & words", "favicon": icon}
+        self.push([item])
+        self.push([tab("One", url, group="Research")])
+        body = self.get("/queue")
+        self.assertIn("Meta &lt;script&gt;", body)
+        self.assertNotIn("<script>alert(1)</script>", body)
+        self.assertIn("src='" + icon + "'", body)
+        self.assertIn("id='view-mode'", body)
+        self.assertIn("class='move-link'", body)
+        self.assertIn("class='drag-handle'", body)
+        self.assertIn("tabfeed-burn-api", body)
+        xml.dom.minidom.parseString(self.get("/feed.xml"))
+        self.push([{**tab("Two", "https://b.test/1"), "description": "x" * 1500,
+                    "favicon": "https://evil.test/icon.png"}])
+        self.assertEqual(len(tabfeed.ITEMS["https://b.test/1"]["description"]), 1000)
+        self.assertNotIn("favicon", tabfeed.ITEMS["https://b.test/1"])
+        for invalid in ["data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,YQ==", "data:image/png;base64,A", "data:image/png;base64," + "A" * 22000]:
+            self.assertEqual(tabfeed.safe_favicon(invalid), "")
 
     def test_refuses_non_local_listen_without_token(self):
         old = sys.argv

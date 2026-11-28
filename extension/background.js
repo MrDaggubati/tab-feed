@@ -1,13 +1,15 @@
-const DEFAULTS = TABFEED_DEFAULTS;
-let timer = null;
+const DEFAULTS = {...TABFEED_DEFAULTS, metadataEnabled: false};
+const SYNC_DEBOUNCE_MS = 500;
+const SYNC_MAX_DELAY_MS = 2000;
+let timer = null, deadline = null, syncing = null, resync = false;
 
 function categorize(tab) {
-  let host = "";
+  let host = '';
   try { host = new URL(tab.url).hostname.toLowerCase(); } catch (_) {}
-  const text = ((tab.title || "") + " " + tab.url).toLowerCase();
+  const text = ((tab.title || '') + ' ' + tab.url).toLowerCase();
   for (const cat of CATEGORIES) {
     if (cat.privateIp && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return cat.name;
-    if (cat.hosts.some(h => host === h || host.endsWith("." + h))) return cat.name;
+    if (cat.hosts.some(h => host === h || host.endsWith('.' + h))) return cat.name;
   }
   for (const cat of CATEGORIES) {
     if (cat.words.some(w => text.includes(w))) return cat.name;
@@ -15,19 +17,21 @@ function categorize(tab) {
   return FALLBACK_CATEGORY;
 }
 
-function skip(tab) {
-  return tab.incognito || !tab.url || /^(about:|moz-extension:|chrome:|view-source:)/.test(tab.url);
+function skip(tab, cfg) {
+  return tab.incognito || !parseWebUrl(tab.url) || tab.url.length > 16384 || isTabFeedUrl(tab.url, cfg);
 }
 
-async function collect() {
-  const tabs = (await browser.tabs.query({})).filter(t => !skip(t));
+async function collect(cfg) {
+  const tabs = (await browser.tabs.query({})).filter(tab => !skip(tab, cfg));
   const titles = new Map();
   const out = [];
+  const enrich = await metadataAllowed(cfg);
+  if (!enrich) resetMetadata();
   for (const t of tabs) {
-    let group = "";
+    let group = '';
     if (t.groupId != null && t.groupId !== -1) {
       if (!titles.has(t.groupId)) {
-        let name = "Tab group " + t.groupId;
+        let name = 'Tab group ' + t.groupId;
         if (browser.tabGroups && browser.tabGroups.get) {
           try { const g = await browser.tabGroups.get(t.groupId); if (g.title) name = g.title; } catch (_) {}
         }
@@ -35,50 +39,104 @@ async function collect() {
       }
       group = titles.get(t.groupId);
     }
-    out.push({ title: t.title || t.url, url: t.url, group, category: categorize(t) });
+    out.push({title: (t.title || t.url).slice(0, 4096), url: t.url, group, category: categorize(t),
+      ...(enrich ? metadataFor(t) : {})});
   }
   return out;
 }
 
-async function sync() {
-  const cfg = await browser.storage.local.get(DEFAULTS);
+async function syncOnce() {
   try {
-    const tabs = await collect();
-    // Never push an empty list: that is what a closing browser looks like.
-    if (tabs.length === 0) return;
-    const url = cfg.serverUrl.replace(/\/+$/, "") + "/push?token=" + encodeURIComponent(cfg.token);
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain" },   // keeps it a simple request, no CORS preflight
-      body: JSON.stringify({ tabs })
-    });
-    if (!res.ok) throw new Error("server said " + res.status);
-    await browser.storage.local.set({ lastSync: { ok: true, count: tabs.length, at: Date.now() } });
-  } catch (e) {
-    await browser.storage.local.set({ lastSync: { ok: false, error: String(e.message || e), at: Date.now() } });
+    const cfg = await browser.storage.local.get(DEFAULTS);
+    const server = parseWebUrl(cfg.serverUrl);
+    if (!server) throw new Error('Invalid server URL');
+    const injection = injectOpenQueues(cfg);
+    const tabs = await collect(cfg);
+    // Do not push an empty snapshot to older, destructive server versions.
+    if (tabs.length) {
+      const endpoint = new URL('/push', server.origin);
+      endpoint.searchParams.set('token', cfg.token || '');
+      const publish = body => requestJson(endpoint.href, {method: 'POST', headers: {'Content-Type': 'text/plain'}, body});
+      const body = JSON.stringify({tabs});
+      // A single snapshot remains compatible with older server implementations.
+      // Only split an oversized snapshot after the server confirms merge semantics.
+      if (new TextEncoder().encode(body).length <= 9_000_000) {
+        await publish(body);
+      } else {
+        const revisionUrl = new URL('/revision', server.origin);
+        revisionUrl.searchParams.set('token', cfg.token || '');
+        const capability = await requestJson(revisionUrl.href, {method: 'GET'});
+        if (capability?.merge !== true) throw new Error('Update the server before syncing a large snapshot');
+        // Each entry is bounded; 100 entries with 16 KiB icons stay under the server limit.
+        for (let offset = 0; offset < tabs.length; offset += 100) {
+          await publish(JSON.stringify({tabs: tabs.slice(offset, offset + 100)}));
+        }
+      }
+    }
+    await injection;
+    await browser.storage.local.set({lastSync: {ok: true, count: tabs.length, at: Date.now()}});
+  } catch (error) {
+    // Avoid logging full request URLs: they may contain the deployment token.
+    await browser.storage.local.set({lastSync: {ok: false, error: 'Server sync failed. Check URL, token and connectivity.', at: Date.now()}});
+  } finally {
+    // Publish base links first; page metadata is enriched with bounded concurrency.
+    pumpMetadata();
   }
 }
-
+function clearScheduled() {
+  clearTimeout(timer); clearTimeout(deadline);
+  timer = deadline = null;
+}
+function sync() {
+  clearScheduled();
+  if (syncing) { resync = true; return syncing; }
+  syncing = (async () => {
+    do { resync = false; await syncOnce(); } while (resync);
+  })().finally(() => { syncing = null; });
+  return syncing;
+}
+function flushScheduled() {
+  clearScheduled();
+  void sync().catch(() => { /* next event or alarm retries */ });
+}
 function schedule() {
   clearTimeout(timer);
-  timer = setTimeout(sync, 1500);
+  timer = setTimeout(flushScheduled, SYNC_DEBOUNCE_MS);
+  if (deadline === null) deadline = setTimeout(flushScheduled, SYNC_MAX_DELAY_MS);
 }
 
 browser.tabs.onCreated.addListener(schedule);
 browser.tabs.onAttached.addListener(schedule);
 browser.tabs.onRemoved.addListener((id, info) => {
-  if (info && info.isWindowClosing) return;   // don't wipe the feed while the browser shuts down
-  schedule();
+  invalidateMetadata(id);
+  if (!info?.isWindowClosing) schedule();
 });
 browser.tabs.onUpdated.addListener((id, change) => {
-  if ("url" in change || "title" in change || "groupId" in change) schedule();
+  if ('url' in change || 'favIconUrl' in change || change.status === 'loading') invalidateMetadata(id);
+  if ('url' in change || 'title' in change || 'groupId' in change || 'favIconUrl' in change || change.status === 'complete') schedule();
+  if (change.status === 'complete') injectQueue(id).catch(() => {});
 });
 if (browser.tabGroups) {
   if (browser.tabGroups.onUpdated) browser.tabGroups.onUpdated.addListener(schedule);
   if (browser.tabGroups.onRemoved) browser.tabGroups.onRemoved.addListener(schedule);
 }
-browser.runtime.onMessage.addListener(msg => { if (msg === "sync-now") return sync(); });
+if (browser.storage.onChanged) browser.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && ('metadataEnabled' in changes || 'serverUrl' in changes || 'token' in changes)) {
+    resetMetadata(); schedule();
+  }
+});
+if (browser.permissions.onRemoved) browser.permissions.onRemoved.addListener(() => {resetMetadata(); schedule();});
+if (browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => {resetMetadata(); schedule();});
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg === 'sync-now') return sync();
+  if (msg?.type === 'tabfeed-queue-ready') {
+    return browser.storage.local.get(DEFAULTS).then(cfg => authorizedQueueSender(sender, cfg))
+      .then(tab => ({ok: Boolean(tab)})).catch(() => ({ok: false}));
+  }
+  if (msg?.type === 'tabfeed-revisit') return enqueueNavigation(msg, sender);
+  if (msg?.type === 'tabfeed-burn') return enqueueBurn(msg, sender);
+});
 browser.runtime.onStartup.addListener(schedule);
 browser.runtime.onInstalled.addListener(schedule);
-browser.alarms.create("resync", { periodInMinutes: 5 });
-browser.alarms.onAlarm.addListener(a => { if (a.name === "resync") sync(); });
+browser.alarms.create('resync', {periodInMinutes: 5});
+browser.alarms.onAlarm.addListener(a => { if (a.name === 'resync') void sync().catch(() => {}); });

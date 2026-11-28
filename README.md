@@ -2,26 +2,47 @@
 
 ![Status: Beta](https://img.shields.io/badge/status-beta-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-**Close browser tabs without losing your reading queue.**
+*Less browser clutter. Retain what matters.*
 
-Tab Feed captures browser tabs in a persistent, categorized reading queue. Close captured tabs to reduce browser clutter, then revisit the links on one web page or through RSS. Explicitly mark entries as read to dismiss them.
+Capture browser tabs, organize them into categories, find them instantly, and burn links when you no longer need them.
 
-> **Beta software — work in progress.** Tab Feed is intended for experimentation and personal use. It needs further improvements in security, browser compatibility, configuration, and operational reliability. Interfaces and deployment conventions may change. It is not production-ready or designed for public, multi-tenant hosting.
+**Capture → Close → Search → Revisit → 🔥 Burn**
+
+## How it works
+
+1. **Capture.** The browser extension synchronizes tab titles, URLs and group information with your self-hosted server. Empty and unsupported browser tabs are excluded.
+2. **Close.** Once links appear in the queue, close their browser tabs. The links remain in their groups, even after browser and server restarts.
+3. **Search.** Find saved links by title, URL, description or group on a single page. Filter and sort groups, scroll within each card, collapse or maximize groups, and switch between compact and detailed views.
+4. **Revisit.** Click a saved link to reopen the page. Opening a link does not dismiss it. With extension 1.1 or later, grant site access for your configured server using Save and sync now. Clicking a link focuses an existing matching tab (including pinned tabs and other windows), or opens a new tab if none exists. Without site access or the updated extension, links use normal browser navigation. Modified clicks retain normal browser behaviour.
+5. **🔥 Burn.** Explicitly dismiss links when you no longer need them. Use **🔥 Burn**, **🔥 Burn group** or **🔥 Burn all**. With extension 1.2 and server site access, a successful server acknowledgement also closes matching unpinned tabs in the same Firefox container. Pinned tabs and other containers remain untouched. Without the updated extension, Burn only dismisses links. Read markers prevent synchronization from bringing dismissed links back.
+
+Tab Feed is a reading queue, not a live tab mirror or a permanent bookmark manager. RSS and OPML are optional ways to consume the queue. External RSS readers have independent read states.
+
+> **Beta — work in progress.** Tab Feed is intended for experimentation and personal use. Security, browser compatibility, configuration and operational reliability need further improvements. It is not designed for public, multi-tenant hosting.
+
+## Get Tab Feed
+
+- [Source code and issues](https://github.com/iodevlabs/tab-feed)
+- Firefox Add-ons: search for the published Tab Feed extension.
+- Product article: link to be added when available.
+- Docker Hub: image link and release tag to be added after publication.
 
 ## Features
 
 - Self-hosted Python server using the standard library, without external Python dependencies.
 - Browser extension designed for Waterfox and other compatible Gecko browsers.
-- Single-page categorized reading queue with individual and group read actions.
+- Single-page categorized reading queue with search, group filters, sorting, independently scrollable cards and individual or bulk dismissal.
 - RSS 2.0 feed for all unread tabs, with individual feeds for tab groups and themes.
 - OPML export for importing the section feeds into a compatible reader.
-- Automatic synchronization after tab changes and a periodic five-minute resync.
+- Automatic synchronization after a 500 ms debounce (2-second scheduling deadline), periodic five-minute reconciliation, and live queue updates.
+- Optional page descriptions and bounded raster favicons; searchable descriptions and compact/detailed views.
+- Move links between groups by dragging or using the move button; manual assignments persist.
 - URL deduplication and preservation of the first-seen timestamp across synchronization and restarts.
 - Local JSON persistence backed by a container volume.
 - Token-based access to feeds and snapshot updates.
 - Makefile-driven local or remote Docker deployment over SSH, configurable host ports, and extension packaging.
 
-Tab Feed exports tab titles and URLs, not page contents. It retains captured URLs independently of browser tab lifetime.
+Tab Feed exports tab titles, URLs and group information, with optional metadata limited to descriptions and small favicons. It does not collect full page bodies or cookie values. It retains captured URLs independently of browser tab lifetime.
 
 ## Architecture
 
@@ -33,7 +54,7 @@ flowchart LR
     R[RSS reader] -->|RSS or OPML / GET| S
 ```
 
-The extension sends snapshots of open tabs. The server merges them by URL, retains missing tabs, and preserves read state. A browser group takes precedence over an inferred category. Multiple clients share one queue.
+The extension sends snapshots of open tabs. The server merges them by URL, retains missing tabs, and preserves read state. A manual queue group takes precedence over a browser group, which takes precedence over an inferred category. Multiple clients share one queue.
 
 Closing a captured tab does not dismiss it. Marking an entry as read hides it from the web queue and subsequent RSS responses. Reopening or resynchronizing the same URL does not restore an unread entry. Read markers remain in persistent storage. External RSS readers maintain independent read state and may cache older entries.
 
@@ -63,7 +84,7 @@ Open the **Reading queue** URL printed by `make url`:
 http://127.0.0.1:8787/queue?token=TOKEN
 ```
 
-Verify that your links are present before closing browser tabs. Click a link to open it without dismissing it. Use **Mark as read** to dismiss one entry, or **Mark group as read** to dismiss the entries displayed in a group. Refresh the page to see newly synchronized tabs. Keep the queue URL private because it contains the token.
+Verify that your links are present before closing browser tabs. Click a link to open it without dismissing it. Use **🔥 Burn** to dismiss one entry, **🔥 Burn group** to dismiss a group, or **🔥 Burn all** to clear the queue. With extension 1.2 and site access, matching unpinned tabs in the same browser container close only after server acknowledgement. The visible queue checks for changes every two seconds and preserves filters, view modes and scroll positions during updates. Keep the queue URL private because it contains the token.
 
 RSS and OPML are optional consumption interfaces. The web queue is authoritative for server-side read state.
 
@@ -72,7 +93,6 @@ RSS and OPML are optional consumption interfaces. The web queue is authoritative
 
 ```sh
 make server PORT=9090
-make client PORT=9090
 ```
 
 The external port changes to `9090`. The container continues to listen on `8787`. To avoid repeating parameters:
@@ -81,7 +101,7 @@ The external port changes to `9090`. The container continues to listen on `8787`
 cp local.mk.example local.mk
 ```
 
-Edit `local.mk`, then run `make server` and `make client`. Both use the same local configuration.
+Edit `local.mk`, then run `make server`. Configure the published extension using the URL and token printed by `make url`.
 
 ### Deploy to a remote host
 
@@ -89,12 +109,25 @@ Configure SSH access and ensure the remote user can access Docker on the target 
 
 ```sh
 make server TARGET=user@server PORT=9090
-make client TARGET=user@server PORT=9090
 ```
 
 An SSH configuration alias is also accepted. Use `HOST` or `SERVER_URL` if the browser must connect through a different address, DNS name, or HTTPS reverse proxy.
 
 Remote deployment binds to all interfaces by default. Restrict access with a firewall or VPN, and use HTTPS for network traffic. Do not expose the default HTTP endpoint directly to the internet.
+
+### Run a published Docker image
+
+Once a public image is available, Docker users can deploy it without building from source. Replace `DOCKERHUB_NAMESPACE/tab-feed:RELEASE_TAG` with the published image reference. Prefer a versioned tag or immutable digest.
+
+From the cloned repository (to reuse the Makefile and local token management):
+
+```sh
+docker pull DOCKERHUB_NAMESPACE/tab-feed:RELEASE_TAG
+make run IMAGE=DOCKERHUB_NAMESPACE/tab-feed VERSION=RELEASE_TAG
+make url
+```
+
+`make run` uses the image directly, retains the named data volume and generates a local token if necessary. Install the published extension and enter the printed server URL and token. No Mozilla credentials are required for consumers.
 
 ## Configuration reference
 
@@ -126,7 +159,10 @@ The examples below use `TOKEN` as a placeholder, not a real credential.
 | GET | `/feed/research.xml?token=TOKEN` | Tabs in the `Research` section, if present |
 | GET | `/opml.xml?token=TOKEN` | OPML list of section feeds |
 | POST | `/push?token=TOKEN` | Merge captured tabs without deleting missing entries |
-| POST | `/read?token=TOKEN` | Mark one or more URLs as read (URL-encoded form fields named `url`; redirects to queue) |
+| POST | `/read?token=TOKEN` | Burn links through the normal server form; requires CSRF token |
+| POST | `/move?token=TOKEN` | Set or clear manual group assignments; requires CSRF token |
+| GET | `/revision?token=TOKEN` | Check whether queue state changed |
+| POST | `/api/burn` | Extension burn API; bearer token, action header and CSRF token; returns exact newly burned URLs |
 
 Example snapshot body:
 
@@ -147,7 +183,7 @@ The extension sends JSON as `text/plain`. When a token is configured, requests t
 
 ## Grouping and themes
 
-Browser tab group names take precedence over inferred categories. Ungrouped tabs are classified using hostname and keyword rules in `extension/categories.js`.
+Manual group assignments take precedence over browser tab group names, which take precedence over inferred categories. Use ↪ to move a link into an existing or new group, or drag its handle onto another group. Use automatic group to remove a manual override. Moving links does not move native browser tabs. Ungrouped tabs are classified using hostname and keyword rules in `extension/categories.js`.
 
 Unmatched tabs appear under `Other`. The supplied categories are initial examples, not mandatory themes.
 
@@ -161,7 +197,9 @@ Install the published extension from Firefox Add-ons and configure the server UR
 
 ## Security and privacy
 
-Tab titles and URLs can expose internal services, private research, URL parameters, or other sensitive information. The extension skips incognito tabs and selected browser-internal URL schemes, but does not sanitize arbitrary URLs.
+Tab titles and URLs can expose internal services, private research, URL parameters, or other sensitive information. The extension skips incognito tabs, non-HTTP(S) URLs and its configured server origin. The server also removes recognized self-captured endpoints, including those containing the active deployment token. Older aliases using a different token may require manual cleanup. Arbitrary external URL parameters are not sanitized.
+
+Optional metadata requires explicit opt-in and site access. Firefox may additionally request website-content data consent. Metadata is sent only to the configured Tab Feed server; the extension may fetch a small same-origin raster favicon without credentials or redirects. Disabling metadata stops future enrichment but retains previously saved metadata.
 
 - The Makefile generates a random 128-bit token in `.token` and reuses it across restarts. Independent fresh clones create independent tokens; multiple deployments from one clone share the token unless managed separately.
 - The same token authorizes read and write operations. There are no separate reader credentials or per-user accounts.
@@ -205,6 +243,7 @@ Use `--host`, `--port`, and `--state` to configure the standalone server. The de
 ```text
 .
 ├── server/tabfeed.py       # HTTP API, feed generation, state persistence
+├── server/queue.css        # Reading queue visual design
 ├── extension/             # Browser extension and generic defaults
 ├── tests/test_tabfeed.py   # Python unit tests
 ├── scripts/smoke.sh       # Container smoke test
@@ -223,6 +262,9 @@ Tab Feed is still in beta. The following items are improvement areas, not implem
 - Native HTTPS or documented reverse-proxy integration, and alternatives to query-string credentials.
 - More complete URL privacy filters and configurable exclusions.
 - Independent browser profiles, explicit requeue/undo, and read-marker retention management.
+- Live updates use short polling while the queue is visible; browser scheduling, network latency and server availability affect reflection time.
+- Optional metadata is best effort. Restricted pages, unavailable permissions, SVG, oversized and cross-origin favicons may be omitted.
+- Burn-and-close cannot close tabs in another browser profile or Firefox container, and leaves pinned tabs open.
 - Tabs closed before a successful sync may not be captured. Verify the queue before closing tabs.
 - Browser compatibility testing, extension permissions review, and reliable signed distribution.
 - Stronger input validation, error reporting, synchronization retry behavior, and collision handling for section slugs.
@@ -230,13 +272,13 @@ Tab Feed is still in beta. The following items are improvement areas, not implem
 
 ## Continuous integration
 
-GitHub Actions runs containerized unit and smoke tests, extension linting, Checkov, Bandit, Gitleaks and Trivy. The workflow retains security reports, a container CycloneDX SBOM, generic unsigned extension and scanned image archive. Successful public default-branch builds receive provenance and SBOM attestations. No host Python installation or pip setup is required. Checkov and Bandit run in tool containers; their image tags should be pinned to reviewed digests before treating this pipeline as production-grade.
+GitHub Actions runs containerized unit and smoke tests, extension linting, Checkov, Bandit, Gitleaks and Trivy. The workflow retains security reports, a container CycloneDX SBOM, generic unsigned extension and scanned image archive. Successful public default-branch builds receive provenance and SBOM attestations. No host Python installation or pip setup is required. Checkov and Bandit run in tool containers. Review scanner image provenance and pin remaining mutable dependencies before treating this pipeline as production-grade.
 
 ## Contributing
 
 Issues, reproducible bug reports, documentation improvements, and patches are welcome. Include the browser version, deployment mode, and relevant sanitized logs when reporting a problem. Never attach real tokens, private URLs, or browser snapshots.
 
-Run `make test` or `make test-container` before submitting server changes. Both run in the container. For extension changes, run `make client-lint` and test synchronization in a compatible browser. Use `make smoke` for changes to the deployment or HTTP API when a container runtime is available.
+Run `make test` or `make test-container` before submitting server changes. Both run in the container. For extension changes, run `node --test tests/*.cjs`, `make client-lint` and test synchronization in a compatible browser. Use `make smoke` for changes to the deployment or HTTP API when a container runtime is available.
 
 ## License
 

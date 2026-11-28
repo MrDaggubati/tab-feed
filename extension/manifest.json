@@ -1,18 +1,21 @@
 {
   "manifest_version": 2,
   "name": "Tab Feed",
-  "version": "1.0",
-  "description": "Publishes your open tabs to a local RSS feed, grouped by tab group and theme.",
+  "version": "1.2",
+  "description": "Capture, organize and revisit browser tabs in a self-hosted reading queue.",
   "permissions": [
     "tabs",
     "tabGroups",
     "storage",
-    "alarms"
+    "alarms",
+    "cookies"
   ],
   "background": {
     "scripts": [
       "config.js",
       "categories.js",
+      "navigation.js",
+      "metadata.js",
       "background.js"
     ],
     "persistent": false
@@ -31,6 +34,9 @@
       "data_collection_permissions": {
         "required": [
           "browsingActivity"
+        ],
+        "optional": [
+          "websiteContent"
         ]
       }
     }
@@ -38,5 +44,9 @@
   "icons": {
     "48": "icons/tabfeed.svg",
     "96": "icons/tabfeed.svg"
-  }
+  },
+  "optional_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }

@@ -10,7 +10,8 @@ RUN useradd --system --uid 10001 --no-create-home tabfeed \
  && mkdir /data && chown tabfeed /data
 
 WORKDIR /app
-COPY server/tabfeed.py .
+COPY server/tabfeed.py server/queue.css server/queue.js ./
+COPY extension/icons/tabfeed.svg ./tabfeed.svg
 
 USER tabfeed
 VOLUME /data

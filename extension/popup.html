@@ -15,9 +15,17 @@
   <input id="serverUrl">
   <label for="token">Token</label>
   <input id="token" type="password">
+  <p>Saving enables automatic capture of non-private web tab titles, URLs and groups to your configured server. Grant server site access for tab reuse and Burn-and-close.</p>
   <button id="save">Save and sync now</button>
-  <div id="status"></div>
+  <div id="status" role="status"></div>
+  <hr>
+  <strong>Optional page metadata</strong>
+  <p>Send page descriptions and small favicons to your server. This requires access to visited websites. No full page bodies or cookie values are collected.</p>
+  <button id="enable-metadata" disabled>Enable metadata</button>
+  <button id="disable-metadata" disabled>Disable metadata</button>
+  <div id="metadata-status" role="status"></div>
   <script src="config.js"></script>
+  <script src="navigation.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
