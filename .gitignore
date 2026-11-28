@@ -1,0 +1,7 @@
+.token
+dist/
+__pycache__/
+tabfeed-state.json
+local.mk
+
+build/

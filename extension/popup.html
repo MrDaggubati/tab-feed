@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font: 14px system-ui, sans-serif; min-width: 300px; padding: 12px; }
+    label { display: block; margin: 8px 0 2px; }
+    input { width: 100%; box-sizing: border-box; padding: 4px; }
+    button { padding: 8px 12px; margin-top: 10px; }
+    #status { margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <label for="serverUrl">Feed server URL</label>
+  <input id="serverUrl">
+  <label for="token">Token</label>
+  <input id="token" type="password">
+  <button id="save">Save and sync now</button>
+  <div id="status"></div>
+  <script src="config.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

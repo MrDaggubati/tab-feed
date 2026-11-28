@@ -1,0 +1,13 @@
+.token
+*.zip
+extension
+tests
+scripts
+Makefile
+__pycache__
+
+build/
+dist/
+local.mk
+tabfeed-state.json
+.git

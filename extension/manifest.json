@@ -1,0 +1,34 @@
+{
+  "manifest_version": 2,
+  "name": "Tab Feed",
+  "version": "1.0",
+  "description": "Publishes your open tabs to a local RSS feed, grouped by tab group and theme.",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms"
+  ],
+  "background": {
+    "scripts": [
+      "config.js",
+      "categories.js",
+      "background.js"
+    ],
+    "persistent": false
+  },
+  "browser_action": {
+    "default_title": "Tab Feed",
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tab-feed@example.local",
+      "data_collection_permissions": {
+        "required": [
+          "browsingActivity"
+        ]
+      }
+    }
+  }
+}

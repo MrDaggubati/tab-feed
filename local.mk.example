@@ -1,0 +1,12 @@
+# Copy to local.mk to persist deployment settings. Do not commit local.mk.
+TARGET = local
+PORT = 8787
+NAME = tabfeed
+VOLUME = tabfeed-data
+
+# Optional overrides:
+# TARGET = user@server
+# HOST = server.example.net
+# BIND = 127.0.0.1
+# SERVER_URL = https://tabs.example.net
+# BROWSER = /path/to/waterfox
