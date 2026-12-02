@@ -14,6 +14,10 @@ The CI workflow runs on pushes, pull requests, manual requests and weekly. It pe
 
 The server uses Python's standard library and the extension has no declared third-party package dependencies. The container scan covers known vulnerabilities in the base image and its installed packages; it does not prove the absence of vulnerabilities in application logic.
 
+## Standalone threat boundary
+
+Standalone mode does not require an HTTP server or transmit queue data. URLs and titles may still expose sensitive information at rest. Browser-profile access, extension permissions and automatic tab closure remain security and reliability considerations. Never assume a URL is safe merely because the originating website supplied it.
+
 ## Deployment precautions
 
 Keep `.token`, `local.mk`, runtime state and generated extension packages private. Use HTTPS for network access, restrict access to trusted clients and rotate exposed tokens. Do not publish a personalised XPI.

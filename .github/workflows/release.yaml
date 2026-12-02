@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: tabfeed-release
   cancel-in-progress: false
 jobs:
   verify-tag:
@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || fail "Invalid release tag name"
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid release tag name"
           [[ -n "$TRUSTED_KEY" ]] || fail "Missing OSS_GPG_PUBLIC_KEY repository variable"
           [[ "$TRUSTED_FINGERPRINT" =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]] || fail "Missing or invalid OSS_GPG_FINGERPRINT repository variable"
           tag_ref="refs/tags/$GITHUB_REF_NAME"
@@ -32,11 +32,15 @@ jobs:
           [[ "$(git cat-file tag "$tag_ref" | sed -n '3s/^tag //p')" == "$GITHUB_REF_NAME" ]] || fail "Signed tag name does not match release ref"
           [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse HEAD)" ]] || fail "Tagged commit differs from checked-out commit"
           [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse "$GITHUB_SHA^{commit}")" ]] || fail "Tagged commit differs from triggering event"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || fail "Release commit must belong to origin/main"
           export GNUPGHOME=$(mktemp -d)
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$TRUSTED_KEY" | gpg --batch --import
           status=$(git verify-tag --raw "$tag_ref" 2>&1) || { echo "$status"; fail "GPG tag signature verification failed"; }
           printf '%s\n' "$status" | awk -v fp="${TRUSTED_FINGERPRINT^^}" '$1=="[GNUPG:]" && $2=="VALIDSIG" && ($3==fp || $NF==fp) {ok=1} END{exit !ok}' || fail "Tag signer does not match configured fingerprint"
+          version=$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')
+          [[ "v$version" == "$GITHUB_REF_NAME" ]] || fail "Manifest version must match release tag"
           echo "Verified signed release tag $GITHUB_REF_NAME at $(git rev-parse "$tag_ref")"
   quality:
     needs: verify-tag
@@ -46,8 +50,184 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
+  arm64:
+    needs: verify-tag
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test ARM64 release image
+        run: |
+          set -euo pipefail
+          image="tabfeed:${GITHUB_REF_NAME#v}"
+          docker build --pull --no-cache -t "$image" -t "tabfeed:${GITHUB_REF_NAME}-arm64" .
+          docker run --rm --user root -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/server:/app/server:ro" -v "$PWD/extension:/app/extension:ro" "$image" python -m unittest discover -s tests -v
+          CONTAINER=docker IMAGE="$image" sh scripts/smoke.sh
+      - name: Block critical ARM64 vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: tabfeed:${{ github.ref_name }}-arm64
+          scanners: vuln
+          severity: CRITICAL
+          exit-code: '1'
+      - name: Scan ARM64 release image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: tabfeed:${{ github.ref_name }}-arm64
+          scanners: vuln
+          severity: HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Generate ARM64 SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: tabfeed:${{ github.ref_name }}-arm64
+          format: cyclonedx
+          output: sbom-arm64.cdx.json
+          exit-code: '0'
+      - name: Export ARM64 image
+        run: |
+          mkdir -p arm64
+          docker save "tabfeed:${GITHUB_REF_NAME#v}" | gzip -n > arm64/tabfeed-arm64.tar.gz
+          cp sbom-arm64.cdx.json arm64/
+          (cd arm64 && sha256sum tabfeed-arm64.tar.gz sbom-arm64.cdx.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabfeed-arm64
+          path: arm64/
+          if-no-files-found: error
+  amo-sign:
+    needs: [quality, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment: amo-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabfeed-build
+          path: artifacts
+      - name: Verify approved extension input
+        run: |
+          set -euo pipefail
+          (cd artifacts && sha256sum -c SHA256SUMS)
+          python3 - <<'PYCODE'
+          import json, os, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          target = Path('build/verified-extension')
+          target.mkdir(parents=True, exist_ok=False)
+          with zipfile.ZipFile('artifacts/tab-feed-unsigned.xpi') as archive:
+              seen = set()
+              for entry in archive.infolist():
+                  name = PurePosixPath(entry.filename)
+                  if (name.is_absolute() or '..' in name.parts or '\\' in entry.filename
+                      or name in seen or stat.S_ISLNK(entry.external_attr >> 16)):
+                      raise SystemExit(f'Unsafe archive entry: {entry.filename}')
+                  seen.add(name)
+              manifest = json.loads(archive.read('manifest.json'))
+              if 'v' + manifest['version'] != os.environ['GITHUB_REF_NAME']:
+                  raise SystemExit('Verified package version differs from release tag')
+              archive.extractall(target)
+          PYCODE
+      - name: Submit to Mozilla and retrieve signed XPI
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: make client-sign CONTAINER=/usr/bin/docker AMO_CHANNEL=listed AMO_APPROVAL_TIMEOUT=18000000 SIGNED_DIR=dist/amo-release VERIFIED_SIGN_SOURCE=build/verified-extension
+      - name: Validate signed artifact and generate metadata
+        run: |
+          set -euo pipefail
+          mkdir -p signed
+          shopt -s nullglob
+          files=(dist/amo-release/*.xpi)
+          [[ ${#files[@]} == 1 ]]
+          cp "${files[0]}" signed/tab-feed-signed.xpi
+          python3 - <<'PYCODE'
+          import hashlib, json, os, zipfile
+          from pathlib import Path
+          p = Path('signed/tab-feed-signed.xpi')
+          with zipfile.ZipFile(p) as z:
+              manifest = json.loads(z.read('manifest.json'))
+              assert 'v' + manifest['version'] == os.environ['GITHUB_REF_NAME']
+              assert any(n.startswith('META-INF/') and n.endswith('.rsa') for n in z.namelist()), 'Missing signature material'
+              with zipfile.ZipFile('artifacts/tab-feed-unsigned.xpi') as unsigned:
+                  def payload(archive):
+                      return {n: archive.read(n) for n in archive.namelist() if not n.endswith('/') and not n.startswith('META-INF/')}
+                  if payload(z) != payload(unsigned):
+                      raise SystemExit('Signed payload differs from verified CI package')
+          base = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
+          tag = os.environ['GITHUB_REF_NAME']
+          metadata = dict(version=manifest['version'], tag=tag, commit=os.environ['GITHUB_SHA'], channel='listed', release_url=f'{base}/releases/tag/{tag}', download_url=f'{base}/releases/download/{tag}/{p.name}', sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+          Path('signed/release-metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabfeed-amo-signed
+          path: signed/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabfeed-arm64
+          path: arm64
+      - uses: sigstore/cosign-installer@v4.1.0
+      - name: Publish verified architecture images and versioned index
+        env:
+          DOCKER_HUB_PUBLISH_TOKEN: ${{ secrets.DOCKER_HUB_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$DOCKER_HUB_PUBLISH_TOKEN"
+          (cd arm64 && sha256sum -c SHA256SUMS)
+          sudo apt-get update
+          sudo apt-get install -y skopeo podman
+          image=docker.io/mrdaggubati/tabfeed
+          version=${GITHUB_REF_NAME#v}
+          export REGISTRY_AUTH_FILE="$HOME/.docker/config.json"
+          mkdir -p "$HOME/.docker"
+          printf '%s' "$DOCKER_HUB_PUBLISH_TOKEN" | podman login --username mrdaggubati --password-stdin docker.io
+          trap 'podman logout docker.io' EXIT
+          # Require registry-side immutable version tags to prevent races.
+          if skopeo inspect --raw "docker://$image:$version" > /dev/null 2>&1; then
+            echo 'Version already exists; refusing to overwrite' >&2; exit 1
+          fi
+          gzip -dc artifacts/tabfeed-image.tar.gz > "$RUNNER_TEMP/amd64.tar"
+          gzip -dc arm64/tabfeed-arm64.tar.gz > "$RUNNER_TEMP/arm64.tar"
+          podman load -i "$RUNNER_TEMP/amd64.tar"
+          podman load -i "$RUNNER_TEMP/arm64.tar"
+          podman manifest create "$image:$version"
+          podman manifest add "$image:$version" containers-storage:tabfeed:ci
+          podman manifest add "$image:$version" "containers-storage:tabfeed:$version"
+          podman manifest inspect "$image:$version" | jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
+          podman manifest push --all "$image:$version" "docker://$image:$version"
+          skopeo inspect --raw "docker://$image:$version" > signed/docker-index.json
+          jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]' signed/docker-index.json
+          for arch in amd64 arm64; do
+            child=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch) | .digest' signed/docker-index.json)
+            if [ "$arch" = amd64 ]; then source=tabfeed:ci; else source="tabfeed:$version"; fi
+            expected=$(podman image inspect --format '{{.Id}}' "$source")
+            actual=$(skopeo inspect --raw "docker://$image@$child" | jq -er .config.digest)
+            test "${expected#sha256:}" = "${actual#sha256:}"
+          done
+          digest="sha256:$(sha256sum signed/docker-index.json | cut -d' ' -f1)"
+          printf '%s\n' "$digest" > signed/DOCKER-INDEX-DIGEST
+          cosign sign --yes "$image@$digest"
+          cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@$GITHUB_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image@$digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tabfeed-docker-index
+          path: |
+            signed/docker-index.json
+            signed/DOCKER-INDEX-DIGEST
+          if-no-files-found: error
   release:
-    needs: quality
+    needs: amo-sign
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -60,10 +240,23 @@ jobs:
         with:
           name: tabfeed-build
           path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabfeed-amo-signed
+          path: signed
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabfeed-docker-index
+          path: registry
+      - uses: actions/download-artifact@v4
+        with:
+          name: tabfeed-arm64
+          path: arm64
       - name: Verify CI artifacts and export OCI layout
         id: image
         run: |
           set -euo pipefail
+          (cd arm64 && sha256sum -c SHA256SUMS)
           cd artifacts
           sha256sum -c SHA256SUMS
           sudo apt-get update
@@ -75,7 +268,10 @@ jobs:
           printf '%s\n' "$digest" > OCI-DIGEST
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           tar -C "$RUNNER_TEMP/tabfeed-oci" -czf tabfeed-oci.tar.gz .
-          sha256sum tabfeed-image.tar.gz tabfeed-oci.tar.gz tab-feed-unsigned.xpi sbom.cdx.json manifest.json OCI-DIGEST > SHA256SUMS
+          cp ../signed/tab-feed-signed.xpi ../signed/release-metadata.json ../registry/docker-index.json ../registry/DOCKER-INDEX-DIGEST ../arm64/tabfeed-arm64.tar.gz ../arm64/sbom-arm64.cdx.json .
+          test "$(cat DOCKER-INDEX-DIGEST)" = "sha256:$(sha256sum docker-index.json | cut -d' ' -f1)"
+          echo "registry-digest=$(cat DOCKER-INDEX-DIGEST)" >> "$GITHUB_OUTPUT"
+          sha256sum DOCKER-INDEX-DIGEST tabfeed-arm64.tar.gz sbom-arm64.cdx.json docker-index.json tabfeed-image.tar.gz tabfeed-oci.tar.gz tab-feed-unsigned.xpi tab-feed-signed.xpi release-metadata.json sbom.cdx.json manifest.json OCI-DIGEST > SHA256SUMS
       - uses: sigstore/cosign-installer@v4.1.0
       - name: Sign release checksums using GitHub OIDC
         run: cosign sign-blob --yes --bundle artifacts/SHA256SUMS.sigstore.json artifacts/SHA256SUMS
@@ -89,51 +285,39 @@ jobs:
         with:
           subject-path: |
             artifacts/tabfeed-image.tar.gz
+            artifacts/tabfeed-arm64.tar.gz
+            artifacts/docker-index.json
             artifacts/tabfeed-oci.tar.gz
             artifacts/tab-feed-unsigned.xpi
+            artifacts/tab-feed-signed.xpi
+            artifacts/release-metadata.json
             artifacts/SHA256SUMS
       - name: Release OCI archive SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: artifacts/tabfeed-oci.tar.gz
           sbom-path: artifacts/sbom.cdx.json
-      - name: Optional registry publication and digest signing
-        if: ${{ vars.RELEASE_PUSH == 'true' }}
-        env:
-          IMAGE: ${{ vars.RELEASE_IMAGE }}
-          REGISTRY_USER: ${{ secrets.RELEASE_REGISTRY_USER }}
-          REGISTRY_TOKEN: ${{ secrets.RELEASE_REGISTRY_TOKEN }}
-          DIGEST: ${{ steps.image.outputs.digest }}
-        run: |
-          set -euo pipefail
-          [[ "$IMAGE" =~ ^[a-zA-Z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+$ ]]
-          test -n "$REGISTRY_USER" && test -n "$REGISTRY_TOKEN"
-          registry=${IMAGE%%/*}
-          printf '%s' "$REGISTRY_TOKEN" | skopeo login --username "$REGISTRY_USER" --password-stdin "$registry"
-          printf '%s' "$REGISTRY_TOKEN" | docker login --username "$REGISTRY_USER" --password-stdin "$registry"
-          trap 'skopeo logout "$registry"; docker logout "$registry"' EXIT
-          skopeo copy --preserve-digests oci:"$RUNNER_TEMP/tabfeed-oci":release "docker://$IMAGE:$GITHUB_REF_NAME"
-          actual=$(skopeo inspect --format '{{.Digest}}' "docker://$IMAGE:$GITHUB_REF_NAME")
-          test "$actual" = "$DIGEST"
-          cosign sign --yes "$IMAGE@$DIGEST"
-          cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@$GITHUB_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST"
-      - name: Optional registry digest provenance
-        if: ${{ vars.RELEASE_PUSH == 'true' }}
+      - name: ARM64 archive SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-name: ${{ vars.RELEASE_IMAGE }}
-          subject-digest: ${{ steps.image.outputs.digest }}
-      - name: Optional registry digest SBOM
-        if: ${{ vars.RELEASE_PUSH == 'true' }}
+          subject-path: artifacts/tabfeed-arm64.tar.gz
+          sbom-path: artifacts/sbom-arm64.cdx.json
+      - name: Docker Hub index provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
-          subject-name: ${{ vars.RELEASE_IMAGE }}
-          subject-digest: ${{ steps.image.outputs.digest }}
-          sbom-path: artifacts/sbom.cdx.json
+          subject-name: docker.io/mrdaggubati/tabfeed
+          subject-digest: ${{ steps.image.outputs.registry-digest }}
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           args=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${args[@]}"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft > "$RUNNER_TEMP/release-state.json"; then
+            test "$(jq -r .isDraft "$RUNNER_TEMP/release-state.json")" = true || { echo "Release already published; refusing to overwrite"; exit 1; }
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Tab Feed $GITHUB_REF_NAME" --generate-notes "${args[@]}"
+          fi
+          gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY"

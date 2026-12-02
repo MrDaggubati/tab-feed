@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Tab Feed",
-  "version": "1.9",
-  "description": "Capture, organize and revisit browser tabs in a self-hosted reading queue.",
+  "version": "1.11.1",
+  "description": "Local-first reading queue for browser tabs; optional self-hosted feeds.",
   "permissions": [
     "tabs",
     "tabGroups",
@@ -16,7 +16,9 @@
       "categories.js",
       "navigation.js",
       "metadata.js",
-      "background.js"
+      "background.js",
+      "local-core.js",
+      "local-background.js"
     ],
     "persistent": false
   },

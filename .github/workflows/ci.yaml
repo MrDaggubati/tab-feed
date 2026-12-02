@@ -20,12 +20,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: make test-container
-      - run: make client-test
+      - run: make test-container CONTAINER=/usr/bin/docker
+      - run: make client-test CONTAINER=/usr/bin/docker
       - run: bash -n scripts/smoke.sh
-      - run: make smoke
-      - name: Validate generic extension
-        run: npx --yes web-ext lint --source-dir extension
+      - run: make smoke CONTAINER=/usr/bin/docker
+      - name: Validate generated public extension
+        run: |
+          make client-local
+          npx --yes web-ext@10.7.0 lint --source-dir build/extension-local
   static-security:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -88,6 +90,10 @@ jobs:
       - run: |
           mkdir -p reports
           docker build --pull --no-cache -t tabfeed:ci .
+      - name: Test exact scanned AMD64 image
+        run: |
+          docker run --rm --user root -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/server:/app/server:ro" -v "$PWD/extension:/app/extension:ro" tabfeed:ci python -m unittest discover -s tests -v
+          CONTAINER=docker IMAGE=tabfeed:ci sh scripts/smoke.sh
       - name: Generate vulnerability report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -140,7 +146,8 @@ jobs:
           mkdir -p artifacts
           docker save tabfeed:ci | gzip -n > artifacts/tabfeed-image.tar.gz
           grep -Fq 'token: ""' extension/config.js
-          (cd extension && zip -qr ../artifacts/tab-feed-unsigned.xpi .)
+          make client-local
+          cp dist/tab-feed-local.xpi artifacts/tab-feed-unsigned.xpi
           cp reports/sbom.cdx.json artifacts/sbom.cdx.json
           (cd artifacts && sha256sum tabfeed-image.tar.gz tab-feed-unsigned.xpi sbom.cdx.json > SHA256SUMS)
       - name: Upload build artifacts

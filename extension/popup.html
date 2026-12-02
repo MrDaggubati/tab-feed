@@ -7,10 +7,25 @@
     label { display: block; margin: 8px 0 2px; }
     input { width: 100%; box-sizing: border-box; padding: 4px; }
     button { padding: 8px 12px; margin-top: 10px; }
+    input[type=checkbox] { width: auto; }
+    .collection-help { margin: 4px 0 10px 24px; color: inherit; font-size: 12px; }
     #status { margin-top: 10px; }
   </style>
 </head>
 <body>
+  <button id="open-local">Open local queue</button>
+  <button id="save-local">Save current tab locally</button>
+  <button id="use-local">Use standalone mode</button>
+  <p id="deployment-status"></p>
+  <section id="collection-controls" hidden>
+    <hr><strong>Local collection</strong>
+    <label><input id="collect" type="checkbox" disabled> Collect</label>
+    <p class="collection-help">Automatically capture eligible tabs and preserve browser groups. Turning off pauses capture without deleting saved links. Turning on reconciles open tabs.</p>
+    <label><input id="transient" type="checkbox" disabled> Transient</label>
+    <p class="collection-help">Close eligible visited tabs when you return to their source. Captured links remain in Stream. Pinned, grouped and protected tabs are not automatically closed.</p>
+    <p id="collection-status" role="status"></p>
+  </section>
+  <hr><strong>Optional self-hosted server</strong>
   <label for="serverUrl">Feed server URL</label>
   <input id="serverUrl">
   <label for="token">Token</label>
@@ -26,6 +41,7 @@
   <div id="metadata-status" role="status"></div>
   <script src="config.js"></script>
   <script src="navigation.js"></script>
+  <label><input id="preview-images" type="checkbox"> Cache optional same-origin preview images (publisher requests)</label>
   <script src="popup.js"></script>
 </body>
 </html>

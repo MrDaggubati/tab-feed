@@ -41,30 +41,34 @@ async function injectOpenQueues(cfg) {
   } catch (_) { /* normal link navigation remains available */ }
 }
 
-async function authorizedQueueSender(sender, cfg) {
+function isLocalQueueUrl(value) {
+  try { const u = new URL(value), expected = new URL(browser.runtime.getURL('local-queue.html')); return u.protocol === expected.protocol && u.host === expected.host && u.pathname === expected.pathname; } catch (_) { return false; }
+}
+async function authorizedQueueSender(sender, cfg, allowLocal = false) {
+  const allowed = value => isQueueUrl(value, cfg) || (allowLocal && isLocalQueueUrl(value));
   const source = sender.tab;
   if (!source || sender.id !== browser.runtime.id || sender.frameId !== 0 || source.incognito ||
-      !isQueueUrl(sender.url, cfg) || !isQueueUrl(source.url, cfg)) return null;
+      !allowed(sender.url) || !allowed(source.url)) return null;
   const current = await browser.tabs.get(source.id);
   if (!current) return null;
-  if (current.incognito || !isQueueUrl(current.url, cfg) || current.cookieStoreId !== source.cookieStoreId) return null;
+  if (current.incognito || !allowed(current.url) || current.cookieStoreId !== source.cookieStoreId) return null;
   return current;
 }
 
 async function revisit(msg, sender) {
   const cfg = await browser.storage.local.get(TABFEED_DEFAULTS);
   const destination = parseWebUrl(msg.url);
-  const current = await authorizedQueueSender(sender, cfg);
+  const current = await authorizedQueueSender(sender, cfg, true);
   if (!destination || !current || isTabFeedUrl(destination.href, cfg)) return {ok: false};
   const tabs = await browser.tabs.query({});
   const matches = tabs.filter(tab => !tab.incognito && tab.cookieStoreId === current.cookieStoreId &&
-    parseWebUrl(tab.url)?.href === destination.href);
+    (parseWebUrl(tab.url)?.href === destination.href || parseWebUrl(tab.pendingUrl)?.href === destination.href));
   matches.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
     (b.lastAccessed || 0) - (a.lastAccessed || 0) || a.id - b.id);
   if (matches.length) {
     // Recheck identity after the lookup; a tab can navigate or close in between.
     const match = await browser.tabs.get(matches[0].id);
-    if (!match || match.incognito || match.cookieStoreId !== current.cookieStoreId || parseWebUrl(match.url)?.href !== destination.href) return {ok:false};
+    if (!match || match.incognito || match.cookieStoreId !== current.cookieStoreId || (parseWebUrl(match.url)?.href !== destination.href && parseWebUrl(match.pendingUrl)?.href !== destination.href)) return {ok:false};
     await browser.tabs.update(match.id, {active: true});
     await browser.windows.update(match.windowId, {focused: true});
   } else {
@@ -191,4 +195,52 @@ function enqueueWorkspace(msg, sender) {
   const result = navigationTail.then(() => workspace(msg, sender)).catch(() => ({ok:false}));
   navigationTail = result;
   return result;
+}
+
+// A single background queue owns workspace discovery and creation across popup lifetimes.
+function enqueueOpenQueue(mode) {
+  const result = navigationTail.then(async () => {
+    const cfg = await browser.storage.local.get(TABFEED_DEFAULTS);
+    const local = mode === 'local';
+    const target = new URL(local ? browser.runtime.getURL('local-queue.html') : '/queue', local ? browser.runtime.getURL('') : cfg.serverUrl);
+    if (!local && cfg.token) target.searchParams.set('token', cfg.token);
+    const matches = value => {
+      try {
+        const u = new URL(value);
+        return u.protocol === target.protocol && u.host === target.host && u.pathname === target.pathname && (local || !cfg.token || u.searchParams.get('token') === cfg.token);
+      } catch (_) { return false; }
+    };
+    const tabs = await browser.tabs.query({});
+    const existing = tabs.find(t => !t.incognito && (matches(t.url) || matches(t.pendingUrl)));
+    if (existing) {
+      await browser.tabs.update(existing.id, {active:true});
+      await browser.windows.update(existing.windowId, {focused:true});
+    } else await browser.tabs.create({url:target.href, active:true});
+    return {ok:true};
+  }).catch(() => ({ok:false}));
+  navigationTail = result;
+  return result;
+}
+
+// Read only an explicitly selected, already open page in the same container.
+async function readArticle(msg, sender) {
+  try {
+    const cfg = await browser.storage.local.get({...TABFEED_DEFAULTS,metadataEnabled:false});
+    const source = await authorizedQueueSender(sender,cfg,true), url = parseWebUrl(msg.url);
+    if (!source || !url || isTabFeedUrl(url.href,cfg)) return {ok:false,reason:'Unavailable page'};
+    if (!await metadataAllowed(cfg)) return {ok:false,reason:'Enable website content access in Tab Feed settings first.'};
+    const tabs=await browser.tabs.query({});
+    const target=tabs.find(t=>!t.incognito && t.cookieStoreId===source.cookieStoreId && t.status==='complete' && parseWebUrl(t.url)?.href===url.href);
+    if (!target) return {ok:false,reason:'Open the original page first, then return and retry reading.'};
+    const result=(await browser.tabs.executeScript(target.id,{file:'reader-page.js',allFrames:false,runAt:'document_idle'}))?.[0];
+    const current=await browser.tabs.get(target.id);
+    if (!current || current.incognito || current.cookieStoreId!==source.cookieStoreId || current.url!==target.url || result?.url!==target.url || !await metadataAllowed(await browser.storage.local.get({...TABFEED_DEFAULTS,metadataEnabled:false}))) return {ok:false,reason:'Page or permission changed.'};
+    const allowed=new Set(['h1','h2','h3','h4','p','li','pre','blockquote','table']);
+    let remaining=100000; const blocks=[];
+    for (const block of (Array.isArray(result.blocks)?result.blocks:[]).slice(0,500)) {
+      if (!allowed.has(block?.tag)||typeof block.text!=='string') continue;
+      const text=block.text.slice(0,Math.min(12000,remaining)); if(text) blocks.push({tag:block.tag,text}); remaining-=text.length; if(remaining<=0) break;
+    }
+    return blocks.length?{ok:true,blocks}:{ok:false,reason:'No readable article found. Open the original page.'};
+  } catch (_) {return {ok:false,reason:'Article extraction unavailable. Open the original page.'};}
 }

@@ -451,7 +451,9 @@ class ServerTest(unittest.TestCase):
             return json.load(urllib.request.urlopen(req))["burned"]
         self.assertEqual(bulk([a]), [])
         self.assertEqual(bulk([a,b]), [b])
-        self.assertEqual(self.burn([a])["burned"], [a])
+        self.assertEqual(self.burn([a])["burned"], [])
+        self.assertIn(a, tabfeed.ITEMS)
+        self.assertFalse(tabfeed.ITEMS[a].get("read", False))
 
     def test_queue_guide_explains_browser_state_and_actions(self):
         self.push([tab("One", "https://example.org/article")])

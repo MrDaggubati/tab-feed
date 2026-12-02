@@ -3,12 +3,12 @@
 (async () => {
   if (globalThis.tabFeedNavigationInstalled) return;
   globalThis.tabFeedNavigationInstalled = true;
-  try {
+  const ready = (async () => { try {
     const response = await browser.runtime.sendMessage({type: 'tabfeed-queue-ready'});
-    if (!response?.ok) { globalThis.tabFeedNavigationInstalled = false; return; }
-  } catch (_) { globalThis.tabFeedNavigationInstalled = false; return; }
+    return Boolean(response?.ok);
+  } catch (_) { return false; } })();
   const connection = document.getElementById('browser-connection');
-  if (connection) connection.textContent = 'Browser link: connected';
+  void ready.then(ok => { if (connection && ok && location.protocol !== 'moz-extension:') connection.title = 'Browser extension connected'; });
   document.addEventListener('click', async event => {
     if (!event.isTrusted || event.defaultPrevented || event.button !== 0 ||
         event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -16,12 +16,33 @@
     if (!link || !['http:', 'https:'].includes(link.protocol)) return;
     event.preventDefault();
     try {
+      if (!await ready) throw Error('Navigation unavailable');
       const result = await browser.runtime.sendMessage({type: 'tabfeed-revisit', url: link.href});
       if (result?.ok) return;
     } catch (_) { /* an extension reload or revoked permission can interrupt navigation */ }
     // Do not create duplicates on uncertain failure. The user can explicitly open a new tab.
     alert('Tab Feed could not switch tabs. Refresh the queue or use Ctrl-click to open the link in a new tab.');
   }, true);
+  // Trusted click only; no page-to-extension custom event bridge.
+  document.addEventListener('click', async event => {
+    if (!event.isTrusted || event.button !== 0) return;
+    const button=event.target.closest?.('button.read-inline');
+    if (!button) return;
+    const url=button.closest('li')?.querySelector('input[name=url]')?.value;
+    const pane=document.querySelector('.inline-reader:not([hidden])');
+    const body=pane?.querySelector('.reader-body');
+    if (!url || !body || pane.dataset.url!==url) return;
+    body.textContent='Loading article…';
+    let result;
+    try { if(await ready) result=await browser.runtime.sendMessage({type:'tabfeed-read-article',url}); } catch (_) {}
+    if (!body.isConnected || pane.hidden || pane.dataset.url!==url) return;
+    if (!result?.ok) {body.textContent=result?.reason||'Reader unavailable. Open the original page.';return;}
+    const allowed=new Set(['h1','h2','h3','h4','p','li','pre','blockquote','table']);
+    body.replaceChildren(...result.blocks.filter(b=>allowed.has(b.tag)).map(b=>{
+      const el=document.createElement(b.tag==='table'?'pre':b.tag==='li'?'p':b.tag);
+      el.textContent=b.tag==='li'?'• '+b.text:b.text;return el;
+    }));
+  });
   if (document.querySelector('meta[name="tabfeed-workspace-api"][content="1"]')) {
     let checking = false, acting = false;
     const rowUrl = row => row.querySelector('input[name=url]')?.value;
@@ -39,7 +60,7 @@
           for (const [url,state] of Object.entries(result.states)) states.set(url,state);
           canUngroup = result.canUngroup;
         }
-        if (connection) connection.textContent = 'Browser link: connected';
+        if (connection) connection.title = 'Browser extension connected';
         for (const row of rows) {
           const state = states.get(rowUrl(row)); if (!state) continue;
           const tools = row.querySelector('.workspace-tools'), badge = row.querySelector('.tab-presence');
@@ -62,7 +83,7 @@
           ungroup.hidden = !canUngroup; ungroup.disabled = !groupStates.some(s=>s.grouped);
         }
       } catch (_) {
-        if (connection) connection.textContent = 'Browser link: not connected';
+        if (connection) connection.title = 'Browser extension not connected';
         document.querySelectorAll('.workspace-tools').forEach(el => {el.hidden = true;});
       } finally { checking = false; }
     }
