@@ -20,6 +20,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 LOCK = threading.Lock()
 ITEMS = {}          # url -> {title, group, category, first_seen}
+RSS_DISABLED = set()
 PROTECTED_GROUPS = set()  # exact effective queue group names
 STATE_PATH = "tabfeed-state.json"
 TOKEN = ""
@@ -68,7 +69,7 @@ def is_self_url(url, base=None):
     if parsed is None:
         return False
     reserved = parsed.path in ("", "/", "/queue", "/read", "/push", "/move", "/revision",
-                               "/api/burn", "/api/retained", "/bulk-read", "/protect", "/feed.xml", "/opml.xml", "/queue.css",
+                               "/api/burn", "/api/retained", "/bulk-read", "/protect", "/rename-group", "/add-url", "/rss-policy", "/feed.xml", "/opml.xml", "/queue.css",
                                "/tabfeed.svg", "/favicon.ico") or bool(re.fullmatch(r"/feed/[a-z0-9-]+\.xml", parsed.path))
     if not reserved:
         return False
@@ -82,7 +83,7 @@ def is_self_url(url, base=None):
 
 
 def load():
-    global ITEMS, STATE_REVISION, PROTECTED_GROUPS
+    global ITEMS, STATE_REVISION, PROTECTED_GROUPS, RSS_DISABLED
     try:
         with open(STATE_PATH, encoding="utf-8") as f:
             ITEMS = json.load(f)
@@ -97,6 +98,11 @@ def load():
     except FileNotFoundError:
         PROTECTED_GROUPS = set()
     STATE_REVISION = secrets.token_hex(12)
+    try:
+        with open(STATE_PATH + '.rss.json', encoding='utf-8') as f:
+            RSS_DISABLED = set(json.load(f))
+    except FileNotFoundError:
+        RSS_DISABLED = set()
     # The configured token identifies legacy self-captured links even before
     # the first HTTP request supplies the public origin.
     purge_self_links()
@@ -138,9 +144,9 @@ def clean_text(value, limit):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", value).strip()[:limit]
 
 
-def safe_favicon(value):
+def safe_favicon(value, max_bytes=16384):
     """Accept small, embedded raster icons only. Never fetch remote images on the server."""
-    if not isinstance(value, str) or len(value) > 22000:
+    if not isinstance(value, str) or len(value) > ((max_bytes+2)//3)*4+100:
         return ""
     match = re.fullmatch(r"data:image/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,([A-Za-z0-9+/]+={0,2})", value)
     if not match:
@@ -149,7 +155,7 @@ def safe_favicon(value):
         data = base64.b64decode(match[2], validate=True)
     except ValueError:
         return ""
-    if not data or len(data) > 16384:
+    if not data or len(data) > max_bytes:
         return ""
     signatures = {"png": (b"\x89PNG\r\n\x1a\n",), "jpeg": (b"\xff\xd8\xff",),
                   "gif": (b"GIF87a", b"GIF89a"), "x-icon": (b"\x00\x00\x01\x00",),
@@ -176,19 +182,22 @@ def apply_snapshot(tabs, base=None):
         }
         if old.get("manual_group"):
             item["manual_group"] = old["manual_group"]
-        for field, limit in {"description": 1000, "canonical": 2048, "author": 300,
+        for field, limit in {"description": 1000, "preview_url": 2048, "canonical": 2048, "author": 300,
                              "publisher": 300, "content_type": 120, "published": 80,
                              "modified": 80, "keywords": 1000, "headings": 1000,
                              "language": 40}.items():
             value = clean_text(t.get(field), limit)
-            if field == "canonical" and web_url(value) is None:
+            if field in ("canonical", "preview_url") and web_url(value) is None:
                 value = ""
             value = value or clean_text(old.get(field), limit)
-            if value and (field != "canonical" or web_url(value) is not None):
+            if value and (field not in ("canonical", "preview_url") or web_url(value) is not None):
                 item[field] = value
         favicon = safe_favicon(t.get("favicon")) or safe_favicon(old.get("favicon"))
         if favicon:
             item["favicon"] = favicon
+        preview = safe_favicon(t.get("preview"), 65536) or safe_favicon(old.get("preview"), 65536)
+        if preview:
+            item["preview"] = preview
         new[url] = item
     commit_items(new)
 
@@ -200,7 +209,8 @@ def rfc822(ts):
 def build_feed(base, token_q, only_slug=None):
     with LOCK:
         rows = [(u, i) for u, i in ITEMS.items()
-                if not i.get("read", False)
+                if not i.get("read", False) and section(i) not in RSS_DISABLED
+                and (only_slug is not None or '@aggregate' not in RSS_DISABLED)
                 and (only_slug is None or slug(section(i)) == only_slug)]
     rows.sort(key=lambda r: r[1]["first_seen"], reverse=True)
     title = "Unread tabs" if only_slug is None else f"Unread tabs: {only_slug}"
@@ -231,7 +241,7 @@ def build_feed(base, token_q, only_slug=None):
 
 def build_opml(base, token_q):
     with LOCK:
-        sections = sorted({section(i) for i in ITEMS.values() if not i.get("read", False)})
+        sections = sorted({section(i) for i in ITEMS.values() if not i.get("read", False) and section(i) not in RSS_DISABLED})
     lines = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<opml version="2.0"><head><title>Unread tabs</title></head><body>']
     for s in sections:
@@ -274,8 +284,8 @@ def mark_read(urls, bulk=False, group=None):
     new = ITEMS.copy()
     burned = []
     for url in dict.fromkeys(urls):
-        if bulk and url in new and (section(new[url]) in PROTECTED_GROUPS or
-                                    (group is not None and section(new[url]) != group)):
+        if url in new and (section(new[url]) in PROTECTED_GROUPS or new[url].get("protected") or
+                                    (bulk and group is not None and section(new[url]) != group)):
             continue
         if url in new and not new[url].get("read", False):
             new[url] = {**new[url], "read": True}
@@ -337,7 +347,7 @@ def build_queue(token_q):
            f"<a href='{html_escape('/queue' + token_q, quote=True)}'>Refresh</a> "
            f"<a href='{html_escape('/feed.xml' + token_q, quote=True)}'>RSS</a> "
            f"<a href='{html_escape('/opml.xml' + token_q, quote=True)}'>OPML</a>"]
-    eligible = [(url, item) for url, item in rows if section(item) not in protected]
+    eligible = [(url, item) for url, item in rows if section(item) not in protected and not item.get("protected")]
     hidden = "" if rows else " hidden"
     disabled = "" if eligible else " disabled"
     out.append(f"<form id='burn-all-form' class='bulk' method='post' action='{bulk_action}'{hidden}>{csrf}")
@@ -351,9 +361,9 @@ def build_queue(token_q):
         escaped_name = html_escape(name, quote=True)
         out.append("<label><input type='checkbox' value='{}' checked> <span>{}</span></label>".format(escaped_name, html_escape(name)))
     out.append("</div></div></details><select id='sort-links' aria-label='Sort links'><option value='recent'>Newest first</option><option value='title'>Title A–Z</option></select>"
-               "<select id='view-mode' aria-label='Link display'><option value='compact'>Compact</option><option value='detailed'>Detailed</option></select>"
+               "<select id='view-mode' aria-label='Link display'><option value='compact'>Compact</option><option value='detailed'>Detailed</option><option value='magazine'>Magazine</option></select><label for='group-layout'>Groups</label><select id='group-layout'><option value='grid'>Grid</option><option value='vertical'>Vertical</option></select>"
                "<button id='clear-filters' type='button'>Reset filters</button><button id='collapse-all' type='button'>Collapse all</button><button id='expand-all' type='button'>Expand all</button></div>"
-               "<div class='queue-status'><span class='meta' id='matches' aria-live='polite'></span><span class='meta' id='live-status' role='status'>Live updates</span><span class='meta' id='browser-connection'>Browser link: not connected</span><span class='meta' id='action-status' role='status'></span></div>"
+               "<div class='queue-status'><span class='meta' id='matches' aria-live='polite'></span><span class='meta' id='live-status' role='status'>Live updates</span><span class='meta' id='browser-connection'>🖥 Server</span><span class='meta' id='action-status' role='status'></span></div>"
                )
     out.append("<div class='queue-guide meta' aria-label='Reading queue guide'>"
                "<div class='queue-guide-column'><strong>Browser state</strong>"
@@ -367,7 +377,7 @@ def build_queue(token_q):
                "<span class='queue-guide-note'>Close and Ungroup keep links. Burn removes links from the queue and RSS.</span>"
                "<span class='queue-guide-note'>🔒 Protect group from bulk Burn. Bulk Burn is off during filtering.</span>"
                "<span class='queue-guide-note'>Burn can close matching unpinned tabs (bulk: extension 1.9+). Recurring URLs are grouped, never deleted automatically.</span></div></div></header>"
-               f"<main data-revision='{revision}'>")
+               f"<main data-revision='{revision}' data-rss='{str('@aggregate' not in RSS_DISABLED).lower()}'>")
     for name in sorted(groups, key=str.casefold):
         entries = groups[name]
         locked = name in protected
@@ -375,9 +385,9 @@ def build_queue(token_q):
         label = "Unprotect group" if locked else "Protect group"
         lock_icon = "🔒" if locked else "🔓"
         name_attr = html_escape(name, quote=True)
-        out.append(f"<section data-name='{html_escape(name, quote=True)}' data-tone='{group_tone(name)}' data-protected='{state}'><div class='group'><h2><button class='collapse-group' type='button' aria-expanded='true'><span class='chevron' aria-hidden='true'>▾</span> {html_escape(name)} ({len(entries)})</button></h2>"
+        out.append(f"<section data-name='{html_escape(name, quote=True)}' data-tone='{group_tone(name)}' data-protected='{state}' data-rss='{str(name not in RSS_DISABLED).lower()}'><div class='group'><h2><button class='collapse-group' type='button' aria-expanded='true'><span class='chevron' aria-hidden='true'>▾</span> {html_escape(name)} ({len(entries)})</button></h2>"
                    f"<div class='group-tools'><form class='protect-group' method='post' action='{protect_action}'>{csrf}<input type='hidden' name='group' value='{name_attr}'><input type='hidden' name='protected' value='{0 if locked else 1}'><button type='submit' aria-pressed='{state}' aria-label='{label}' title='{label}'>{lock_icon} {('Protected' if locked else 'Protect')}</button></form><span class='meta visible-count'></span><span class='workspace-tools' hidden><button type='button' data-workspace='close-group' title='Close matching unpinned browser tabs; retain links'>Close tabs</button><button type='button' data-workspace='ungroup-group' title='Ungroup matching browser tabs; retain links'>Ungroup</button></span><button type='button' class='expand' aria-pressed='false' aria-label='Maximize group' title='Maximize group'>↗</button><form class='bulk' method='post' action='{bulk_action}'>{csrf}<input type='hidden' name='group' value='{name_attr}'>")
-        for url, _ in ([] if locked else entries):
+        for url, _ in ([] if locked else [(u,i) for u,i in entries if not i.get("protected")]):
             out.append(f"<input type='hidden' name='url' value='{html_escape(url, quote=True)}'>")
         disabled = " disabled" if locked else ""
         out.append(f"<button class='burn' type='submit' title='Remove unprotected links in this group'{disabled}>🔥 Burn group</button></form></div></div><ul tabindex='0' aria-label='Group links'>")
@@ -392,6 +402,8 @@ def build_queue(token_q):
             icon = safe_favicon(item.get("favicon"))
             icon_html = (f"<img class='link-icon' src='{html_escape(icon, quote=True)}' alt='' width='16' height='16' loading='lazy'>"
                          if icon else "<span class='link-icon icon-placeholder' aria-hidden='true'>·</span>")
+            preview = safe_favicon(item.get("preview"), 65536)
+            preview_html = f"<img class='article-preview' src='{html_escape(preview, quote=True)}' alt='' loading='lazy'>" if preview else ""
             description = html_escape(item.get("description", ""))
             labels = (("Type", "content_type"), ("Author", "author"), ("Publisher", "publisher"),
                       ("Published", "published"), ("Updated", "modified"), ("Topics", "keywords"),
@@ -399,13 +411,13 @@ def build_queue(token_q):
             metadata_html = " · ".join(html_escape(label + ": " + item[key]) for label, key in labels if item.get(key))
             pattern = html_escape(recurring_signature(url), quote=True)
             out.append(f"<li data-pattern='{pattern}'><span class='drag-handle' draggable='true' title='Drag to another group' aria-hidden='true'>⠿</span>"
-                       f"{icon_html}<div class='link-content'><span class='link-title' title='{title_attr}'>{link}</span><small title='{safe_url}'><span class='link-domain'>{html_escape(parsed.hostname if parsed else url)}</span><span class='link-url'>{safe_url}</span></small>"
+                       f"{preview_html}{icon_html}<div class='link-content'><span class='link-title' title='{title_attr}'>{link}</span><small title='{safe_url}'><span class='link-domain'>{html_escape(parsed.hostname if parsed else url)}</span><span class='link-url'>{safe_url}</span></small>"
                        f"<p class='description'>{description}</p><p class='rich-metadata'>{metadata_html}</p></div><div class='row-actions'>"
                        "<span class='workspace-tools' hidden><span class='tab-presence' role='img' aria-label='Browser status unknown'>·</span><button type='button' data-workspace='close' aria-label='Close browser tabs, keep link' title='Close browser tabs, keep link'>×</button><button type='button' data-workspace='ungroup' aria-label='Ungroup browser tabs' title='Ungroup browser tabs'>⊟</button></span>"
                        "<button class='move-link' type='button' aria-label='Move link to group' title='Move link to group'>↪</button>"
                        f"<form method='post' action='{action}'>{csrf}"
                        f"<input type='hidden' name='url' value='{safe_url}'>"
-                       "<button class='burn burn-one' type='submit' aria-label='Burn link' title='Burn link — remove from the queue and RSS feeds; close matching unpinned tabs with the extension'>🔥</button></form></div></li>")
+                       f"<button class='burn burn-one' type='submit'{' disabled' if locked or item.get('protected') else ''} aria-label='Burn link' title='Burn link — remove from the queue and RSS feeds; close matching unpinned tabs with the extension'>🔥</button></form></div></li>")
         out.append("</ul></section>")
     out.append("</main><p id='empty-search' hidden>No matching links.</p>")
     empty_hidden = " hidden" if groups else ""
@@ -504,11 +516,11 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(u.query)
         if u.path in ("/api/burn", "/api/retained"):
             return self._api_burn(retain=u.path == "/api/retained")
-        if u.path not in ("/push", "/read", "/move", "/bulk-read", "/protect"):
+        if u.path not in ("/push", "/read", "/move", "/bulk-read", "/protect", "/rename-group", "/add-url", "/rss-policy"):
             return self._send(404, "not found\n")
         if not self._authorized(qs):
             return self._send(403, "forbidden\n")
-        if u.path in ("/read", "/move", "/bulk-read", "/protect"):
+        if u.path in ("/read", "/move", "/bulk-read", "/protect", "/rename-group", "/add-url", "/rss-policy"):
             return self._form_action(u.path)
         try:
             n = int(self.headers.get("Content-Length", "0"))
@@ -551,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(provided.encode(), csrf_token().encode()):
                 return self._send(403, "invalid read form; refresh the queue and retry\n")
             urls = form.get("url", [])
-            if (path != "/protect" and not urls) or len(urls) > 10000:
+            if (path not in ("/protect", "/rename-group", "/rss-policy") and not urls) or len(urls) > 10000:
                 return self._send(400, "missing or too many urls\n")
             group = None
             if path in ("/protect", "/bulk-read"):
@@ -568,8 +580,39 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, "bad request\n")
         try:
             with LOCK:
-                if path == "/protect":
+                if path == '/rss-policy':
+                    name = (form.get('group') or [''])[0]
+                    if not name or clean_text(name, 256) != name or form.get('enabled') not in (['0'], ['1']):
+                        return self._send(400, 'invalid RSS policy\n')
+                    updated = RSS_DISABLED - {name} if form['enabled'] == ['1'] else RSS_DISABLED | {name}
+                    save(sorted(updated), path=STATE_PATH + '.rss.json')
+                    RSS_DISABLED.clear()
+                    RSS_DISABLED.update(updated)
+                    changed = True
+                elif path == "/protect":
                     changed = set_group_protection(group, form["protected"] == ["1"])
+                elif path == "/rename-group":
+                    source = (form.get("group") or [""])[0]
+                    name = (form.get("name") or [""])[0].strip()
+                    if not source or not name or clean_text(name, 120) != name or any(ord(c)<32 or ord(c)==127 for c in name):
+                        return self._send(400, "invalid group name\n")
+                    if source != name and (name in PROTECTED_GROUPS or any(section(i)==name for i in ITEMS.values())):
+                        return self._send(409, "group exists\n")
+                    if source in PROTECTED_GROUPS:
+                        set_group_protection(name, True)
+                    changed = move_links([u for u,i in ITEMS.items() if section(i)==source], name)
+                    if source != name and source in PROTECTED_GROUPS:
+                        set_group_protection(source, False)
+                elif path == "/add-url":
+                    url = urls[0]
+                    if len(urls)!=1 or web_url(url) is None or is_self_url(url,self._base()):
+                        return self._send(400, "invalid URL\n")
+                    old = ITEMS.get(url)
+                    if old:
+                        commit_items({**ITEMS,url:{**old,"read":False}})
+                    else:
+                        apply_snapshot([{"url":url,"title":url,"category":"Other"}],self._base())
+                    changed = True
                 elif path == "/move":
                     changed = move_links(urls, group)
                 else:

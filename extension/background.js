@@ -21,6 +21,11 @@ function skip(tab, cfg) {
   return tab.incognito || !parseWebUrl(tab.url) || tab.url.length > 16384 || isTabFeedUrl(tab.url, cfg);
 }
 
+async function nativeGroup(tab) {
+  if (!(tab.groupId >= 0) || !browser.tabGroups?.get) return '';
+  try { return (await browser.tabGroups.get(tab.groupId)).title || ''; } catch (_) { return ''; }
+}
+
 async function collect(cfg) {
   const tabs = (await browser.tabs.query({})).filter(tab => !skip(tab, cfg));
   const titles = new Map();
@@ -31,10 +36,7 @@ async function collect(cfg) {
     let group = '';
     if (t.groupId != null && t.groupId !== -1) {
       if (!titles.has(t.groupId)) {
-        let name = 'Tab group ' + t.groupId;
-        if (browser.tabGroups && browser.tabGroups.get) {
-          try { const g = await browser.tabGroups.get(t.groupId); if (g.title) name = g.title; } catch (_) {}
-        }
+        let name = await nativeGroup(t);
         titles.set(t.groupId, name);
       }
       group = titles.get(t.groupId);
@@ -46,6 +48,7 @@ async function collect(cfg) {
 }
 
 async function syncOnce() {
+  if (typeof localEnabled === "function" && await localEnabled()) { return; }
   try {
     const cfg = await browser.storage.local.get(DEFAULTS);
     const server = parseWebUrl(cfg.serverUrl);
@@ -67,9 +70,9 @@ async function syncOnce() {
         revisionUrl.searchParams.set('token', cfg.token || '');
         const capability = await requestJson(revisionUrl.href, {method: 'GET'});
         if (capability?.merge !== true) throw new Error('Update the server before syncing a large snapshot');
-        // Each entry is bounded; 100 entries with 16 KiB icons stay under the server limit.
-        for (let offset = 0; offset < tabs.length; offset += 100) {
-          await publish(JSON.stringify({tabs: tabs.slice(offset, offset + 100)}));
+        // Each entry is bounded; 40 entries with bounded images stay under the server limit.
+        for (let offset = 0; offset < tabs.length; offset += 40) {
+          await publish(JSON.stringify({tabs: tabs.slice(offset, offset + 40)}));
         }
       }
     }
@@ -114,7 +117,7 @@ browser.tabs.onRemoved.addListener((id, info) => {
 browser.tabs.onUpdated.addListener((id, change) => {
   if ('url' in change || 'favIconUrl' in change || change.status === 'loading') invalidateMetadata(id);
   if ('url' in change || 'title' in change || 'groupId' in change || 'favIconUrl' in change || change.status === 'complete') schedule();
-  if (change.status === 'complete') injectQueue(id).catch(() => {});
+  if (change.status === 'complete') Promise.resolve(typeof localEnabled === 'function' ? localEnabled() : false).then(local => {if (!local) return injectQueue(id);}).catch(() => {});
 });
 if (browser.tabGroups) {
   if (browser.tabGroups.onUpdated) browser.tabGroups.onUpdated.addListener(schedule);
@@ -128,11 +131,13 @@ if (browser.storage.onChanged) browser.storage.onChanged.addListener((changes, a
 if (browser.permissions.onRemoved) browser.permissions.onRemoved.addListener(() => {resetMetadata(); schedule();});
 if (browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => {resetMetadata(); schedule();});
 browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.type === 'tabfeed-open-queue' && sender.id === browser.runtime.id && sender.url === browser.runtime.getURL('popup.html')) return enqueueOpenQueue(msg.mode);
   if (msg === 'sync-now') return sync();
   if (msg?.type === 'tabfeed-queue-ready') {
-    return browser.storage.local.get(DEFAULTS).then(cfg => authorizedQueueSender(sender, cfg))
+    return browser.storage.local.get(DEFAULTS).then(cfg => authorizedQueueSender(sender, cfg, true))
       .then(tab => ({ok: Boolean(tab)})).catch(() => ({ok: false}));
   }
+  if (msg?.type === 'tabfeed-read-article') return readArticle(msg, sender);
   if (msg?.type === 'tabfeed-revisit') return enqueueNavigation(msg, sender);
   if (msg?.type === 'tabfeed-workspace') return enqueueWorkspace(msg, sender);
   if (msg?.type === 'tabfeed-burn') return enqueueBurn(msg, sender);

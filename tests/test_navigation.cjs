@@ -10,7 +10,7 @@ const target = 'https://example.org/article';
 const tab = (id, opts={}) => ({id,windowId:2,url:target,cookieStoreId:'firefox-default',...opts});
 function fixture(extra=[], handler=async()=>({ok:true,burned:[target]})) {
   const tabs=[source,...extra], calls=[];
-  const browser={runtime:{id:'test'},storage:{local:{get:async()=>cfg}},tabs:{
+  const browser={runtime:{id:'test',getURL:p=>'moz-extension://test/'+p},storage:{local:{get:async()=>cfg}},tabs:{
     get:async id=>tabs.find(t=>t.id===id),query:async()=>tabs.slice(),
     update:async(id,opts)=>calls.push(['update',id,opts]),
     create:async opts=>{calls.push(['create',opts]); tabs.push({...opts,id:99});},
@@ -89,3 +89,14 @@ test('bulk burn sends explicit scope even for one link',async()=>{
   assert.equal(body.scope,'bulk');assert.equal(body.group,'Core');
   assert.equal(f.calls.filter(c=>c[0]==='remove').length,0);
 });
+test('workspace open requests reuse pending or existing local tab across popup clicks',async()=>{
+  const f=fixture();
+  vm.runInContext("browser.runtime.getURL = p => 'moz-extension://example-id/' + p",f.ctx);
+  await Promise.all([f.ctx.enqueueOpenQueue('local'),f.ctx.enqueueOpenQueue('local')]);
+  assert.equal(f.calls.filter(c=>c[0]==='create').length,1);
+  f.tabs.at(-1).url+='?view=magazine#stream';
+  await f.ctx.enqueueOpenQueue('local');
+  assert.equal(f.calls.filter(c=>c[0]==='create').length,1);
+});
+
+test('standalone queue reuses article tabs, including pending navigation',async()=>{const f=fixture([tab(2,{url:'about:blank',pendingUrl:target})]);f.tabs[0].url='moz-extension://test/local-queue.html';const sender={...f.sender,url:f.tabs[0].url};assert.equal((await f.go(target,sender)).ok,true);assert.equal(f.calls[0][1],2);assert.equal(f.calls.filter(c=>c[0]==='create').length,0);assert.equal((await f.go(target,{...sender,url:'moz-extension://test/popup.html'})).ok,false);});

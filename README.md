@@ -15,13 +15,68 @@ This combines rss, queue, tab management into one interface\
 
 ![Tab Feed — Reading workspace](./screenshot.png)
 
-- Delivered as a browser plugin and a companion docker container self managed as local/ remote 
+- Delivered as a standalone browser extension with an optional self-hosted companion container.
 - See the [security caveat](#security-caveat).
 
 
 ## Quick start
 
-Requires Git, Make, OpenSSL, Docker or Podman, and Firefox or Waterfox.
+Choose your installation path. The server is optional.
+
+```mermaid
+flowchart TD
+    A[Tab Feed] --> B[Standalone — default]
+    A --> C[Self-hosted]
+    A --> D[From source]
+    B --> E[Install extension]
+    E --> F[Enable Collect]
+    C --> G[Start server]
+    G --> H[Connect extension]
+    D --> I[Build XPI]
+    I --> J[Install or load temporarily]
+    F --> K[Browser-local collection]
+    H --> L[Server collection]
+    J --> K
+    classDef local fill:#e8f5e9,stroke:#388e3c,color:#173b20
+    classDef server fill:#e3f2fd,stroke:#1976d2,color:#123451
+    classDef dev fill:#fff3e0,stroke:#ef6c00,color:#613000
+    class B,E,F,K local
+    class C,G,H,L server
+    class D,I,J dev
+```
+
+| | Standalone | Self-hosted | From source |
+|---|---|---|---|
+| Best for | Everyday browsing | Your own server | Development |
+| Server required | No | Yes | Optional |
+| Storage | Browser-local | Persistent server volume | Local or server |
+
+### 🟢 Option 1 — Standalone (default)
+
+**Install → Enable Collect → Start browsing**
+
+- Install from [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/) or download a Mozilla-signed XPI from [GitHub Releases](https://github.com/MrDaggubati/tab-feed/releases/latest), when available.
+- Open the Tab Feed toolbar popup and select **Open local queue**.
+- Enable **Collect**. Collection starts paused by default.
+- Optionally enable **Transient** and confirm automatic closure.
+
+No server, account or external service is required.
+
+| Control | Behaviour |
+|---|---|
+| Collect | Automatically capture eligible tabs and preserve native browser groups. |
+| Transient | Close eligible visited tabs when returning to their configured source, after closure is explicitly enabled. |
+| Stream | Temporary collection: 72 hours and 200 entries by default. |
+| Save | Keep entries without automatic expiration. |
+| Burn | Remove entries and close matching eligible tabs. |
+
+Expired stream entries are removed, not archived. Browser undo may restore closed tabs but cannot guarantee recovery of unsaved work.
+
+### 🔵 Option 2 — Self-hosted server
+
+**Start server → Connect extension → Start browsing**
+
+Requires Git, Make, OpenSSL and Docker or Podman.
 
 ```sh
 git clone https://github.com/MrDaggubati/tab-feed.git
@@ -30,13 +85,45 @@ make server
 make url
 ```
 
-**Install the extension:**
+- Install the extension using Option 1's installation links.
+- Configure server mode with the URL and token printed by `make url`.
+- Select **Save and sync now** and open the printed queue URL.
+- Verify that links appear before closing browser tabs.
 
-- [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/) — public approval pending.
-- [GitHub Releases](https://github.com/MrDaggubati/tab-feed/releases) — use a Mozilla-signed XPI for permanent manual installation, when available.
-- **Try locally now:** run `make client` (requires `zip`), then open `about:debugging#/runtime/this-firefox`, select **Load Temporary Add-on**, and choose `dist/tab-feed.xpi`.
+Local and server queues remain separate. No automatic migration or cloud sync is provided.
 
-Enter the server URL and token from `make url` in the extension and select **Save and sync now**. Open the printed reading queue URL. Verify that links appear before closing browser tabs.
+### 🟠 Option 3 — Build from source
+
+**Clone → Build → Install**
+
+```sh
+git clone https://github.com/MrDaggubati/tab-feed.git
+cd tab-feed
+make client-local
+make client-install XPI=dist/tab-feed-local.xpi
+```
+
+- The build requires Python 3 and `zip` in addition to Git and Make.
+- If the browser rejects the unsigned development XPI, open `about:debugging#/runtime/this-firefox`, select **Load Temporary Add-on**, and choose `dist/tab-feed-local.xpi`.
+- For permanent installation, use a Mozilla-signed XPI. `make client-install` opens an existing package; it does not build or sign it.
+- Maintainers: see the [publishing guide](docs/publishing.md) for signing and release automation.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Capture] --> B[Close] --> C[Search] --> D[Organize] --> E[Revisit] --> F[Burn]
+    E --> C
+```
+
+- **Capture:** Collect links as you browse.
+- **Close:** Reduce open tabs while retaining captured links.
+- **Search:** Find links without navigating nested folders.
+- **Organize:** Use native browser groups or manual categories.
+- **Revisit:** Return to useful content.
+- **Burn:** Discard links you no longer need.
+
+Standalone collection uses browser-provided URLs and titles. Queue data stays in browser-local storage by default. Optional metadata and page content access have separate privacy implications. See the [privacy policy](PRIVACY.md).
 
 ## Features
 
@@ -74,7 +161,7 @@ The server uses the Python standard library. No external database, cloud account
 
 ## Privacy and security
 
-Tab titles, URLs, groups and optional metadata are sent to your configured server. Private browsing tabs are excluded. Full page bodies and cookies are not collected.
+In optional server mode, tab titles, URLs, groups and optional metadata are sent to your configured server. Private browsing tabs are excluded. Full page bodies and cookies are not collected.
 
 - Metadata enrichment is opt-in and requires site access.
 - Keep tokens, queue URLs and generated local extension packages private.
@@ -83,12 +170,18 @@ Tab titles, URLs, groups and optional metadata are sent to your configured serve
 
 Tab Feed is beta software for personal use, not public multi-tenant hosting. Browser compatibility and metadata extraction are best effort.
 
+## Runtime dependencies
+
+Vanilla JavaScript, HTML and CSS; browser WebExtension APIs. The optional Python 3.12 server imports only standard-library modules. No third-party npm or pip runtime packages, external database, Wasm or hosted API are required. The optional image depends on the Python slim base and its OS packages. Build and CI tools are separate: Git, Make, zip, OpenSSL, Docker/Podman, Node.js, web-ext, Checkov, Bandit, Gitleaks, Trivy, Skopeo, Cosign and GitHub Actions.
+
 ## Releases and verification
 
 - Tagged releases are signed with GPG 
 - Release artifacts include container archives, OCI digests, CycloneDX SBOM, checksums, Sigstore signatures and build attestations.
-- Container registry publication is optional not done.
+- Versioned AMD64 and ARM64 server images: [Docker Hub](https://hub.docker.com/r/mrdaggubati/tabfeed/tags). See [container installation](docs/container.md).
 - Unsigned release XPIs are build artifacts, not permanent browser installers.
+- [Latest signed XPI](https://github.com/MrDaggubati/tab-feed/releases/latest/download/tab-feed-signed.xpi) (available after the first automated signed release).
+- See [Publishing and release operations](docs/publishing.md) for the approval gate, release flow and recovery procedure.
 
 ## License and maintenance
 
@@ -117,3 +210,9 @@ git verify-tag v0.2.0-beta.6
 ```
 
 Release artifacts include SHA-256 checksums, Sigstore signatures, SBOMs and build provenance.
+
+Standalone views include compact, detailed, magazine and flat grouped layouts with a dynamic topic filter. Optional metadata enrichment uses the existing page metadata extractor; optional preview caching is limited to same-origin raster images of at most 64 KiB. No external metadata service is used.
+
+### Standalone queue development
+
+Run `make client-local` and load `dist/tab-feed-local.xpi` temporarily. The build generates the local queue shell from the existing Python queue renderer and copies the canonical `server/queue.js` and `server/queue.css`. Do not load the unbuilt source directory for local queue testing. Local collection policies are not yet applied to server synchronization. Inline article preview remains experimental and requires an accessible source page.
