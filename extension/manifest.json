@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Tab Feed",
-  "version": "1.11",
+  "version": "1.11.1",
   "description": "Local-first reading queue for browser tabs; optional self-hosted feeds.",
   "permissions": [
     "tabs",
