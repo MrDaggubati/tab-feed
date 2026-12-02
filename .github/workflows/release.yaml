@@ -32,6 +32,8 @@ jobs:
           [[ "$(git cat-file tag "$tag_ref" | sed -n '3s/^tag //p')" == "$GITHUB_REF_NAME" ]] || fail "Signed tag name does not match release ref"
           [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse HEAD)" ]] || fail "Tagged commit differs from checked-out commit"
           [[ "$(git rev-parse "$tag_ref^{commit}")" == "$(git rev-parse "$GITHUB_SHA^{commit}")" ]] || fail "Tagged commit differs from triggering event"
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || fail "Release commit must belong to origin/main"
           export GNUPGHOME=$(mktemp -d)
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$TRUSTED_KEY" | gpg --batch --import
@@ -98,7 +100,7 @@ jobs:
   amo-sign:
     needs: [quality, arm64]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 360
     environment: amo-release
     permissions:
       contents: read
@@ -116,20 +118,29 @@ jobs:
         run: |
           set -euo pipefail
           (cd artifacts && sha256sum -c SHA256SUMS)
-          make client-local
           python3 - <<'PYCODE'
-          import zipfile
-          with zipfile.ZipFile('artifacts/tab-feed-unsigned.xpi') as a, zipfile.ZipFile('dist/tab-feed-local.xpi') as b:
-              def contents(z):
-                  return {n: z.read(n) for n in z.namelist() if not n.endswith('/')}
-              if contents(a) != contents(b):
-                  raise SystemExit('Signing source differs from verified CI package')
+          import json, os, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          target = Path('build/verified-extension')
+          target.mkdir(parents=True, exist_ok=False)
+          with zipfile.ZipFile('artifacts/tab-feed-unsigned.xpi') as archive:
+              seen = set()
+              for entry in archive.infolist():
+                  name = PurePosixPath(entry.filename)
+                  if (name.is_absolute() or '..' in name.parts or '\\' in entry.filename
+                      or name in seen or stat.S_ISLNK(entry.external_attr >> 16)):
+                      raise SystemExit(f'Unsafe archive entry: {entry.filename}')
+                  seen.add(name)
+              manifest = json.loads(archive.read('manifest.json'))
+              if 'v' + manifest['version'] != os.environ['GITHUB_REF_NAME']:
+                  raise SystemExit('Verified package version differs from release tag')
+              archive.extractall(target)
           PYCODE
       - name: Submit to Mozilla and retrieve signed XPI
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: make client-sign CONTAINER=/usr/bin/docker AMO_CHANNEL=unlisted SIGNED_DIR=dist/amo-release
+        run: make client-sign CONTAINER=/usr/bin/docker AMO_CHANNEL=listed AMO_APPROVAL_TIMEOUT=18000000 SIGNED_DIR=dist/amo-release VERIFIED_SIGN_SOURCE=build/verified-extension
       - name: Validate signed artifact and generate metadata
         run: |
           set -euo pipefail
@@ -153,7 +164,7 @@ jobs:
                       raise SystemExit('Signed payload differs from verified CI package')
           base = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
           tag = os.environ['GITHUB_REF_NAME']
-          metadata = dict(version=manifest['version'], tag=tag, commit=os.environ['GITHUB_SHA'], channel='unlisted', release_url=f'{base}/releases/tag/{tag}', download_url=f'{base}/releases/download/{tag}/{p.name}', sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+          metadata = dict(version=manifest['version'], tag=tag, commit=os.environ['GITHUB_SHA'], channel='listed', release_url=f'{base}/releases/tag/{tag}', download_url=f'{base}/releases/download/{tag}/{p.name}', sha256=hashlib.sha256(p.read_bytes()).hexdigest())
           Path('signed/release-metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
           PYCODE
       - uses: actions/upload-artifact@v4

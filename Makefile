@@ -81,6 +81,8 @@ check-release-version:
 		tags=$$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' || true); \
 		test "$$(printf '%s\n' "$$tags" | grep -c . || true)" = 1 || fail "HEAD must have exactly one release tag vX.Y.Z"; \
 		git verify-tag "$$tags" || fail "Invalid tag signature"; \
+		git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || fail "Cannot fetch origin/main"; \
+		git merge-base --is-ancestor HEAD refs/remotes/origin/main || fail "Release commit must belong to origin/main"; \
 		test -z "$$(git status --porcelain)" || fail "Working tree must be clean"; \
 		test "$$tags" = "v$$(python3 -c 'import json; print(json.load(open("extension/manifest.json"))["version"])')" || fail "Manifest version differs from Git tag"; \
 		test "$(RELEASE_VERSION)" = "$${tags#v}" || fail "Resolved release version differs from Git tag"
@@ -199,15 +201,21 @@ SIGNED_DIR ?= dist/signed
 AMO_METADATA ?= $(CURDIR)/amo-metadata.json
 ifeq ($(AMO_CHANNEL),listed)
 AMO_METADATA_MOUNT = -v "$(abspath $(AMO_METADATA)):/amo-metadata.json:ro"
-AMO_METADATA_ARGS = --amo-metadata /amo-metadata.json --approval-timeout 0
+AMO_APPROVAL_TIMEOUT ?= 0
+AMO_METADATA_ARGS = --amo-metadata /amo-metadata.json --approval-timeout $(AMO_APPROVAL_TIMEOUT)
 endif
 export AMO_JWT_ISSUER AMO_JWT_SECRET
 
 client-sign: check-runtime ## Sign via addons.mozilla.org (AMO_CHANNEL=unlisted or listed). Signs a copy WITHOUT your token; needs AMO_JWT_ISSUER and AMO_JWT_SECRET
 	@test -n "$$AMO_JWT_ISSUER" -a -n "$$AMO_JWT_SECRET" || { echo "Set AMO_JWT_ISSUER and AMO_JWT_SECRET (addons.mozilla.org > Developer Hub > Manage API Keys)"; exit 1; }
 	rm -rf build/extension-public && mkdir -p build "$(SIGNED_DIR)"
-	cp -r extension build/extension-public
-	python3 scripts/build-local-ui.py build/extension-public
+	@if [ -n "$(VERIFIED_SIGN_SOURCE)" ]; then \
+		test -f "$(VERIFIED_SIGN_SOURCE)/manifest.json" && \
+		cp -r "$(VERIFIED_SIGN_SOURCE)" build/extension-public; \
+	else \
+		cp -r extension build/extension-public && \
+		python3 scripts/build-local-ui.py build/extension-public; \
+	fi
 	@test -w "$(SIGNED_DIR)" -a -x "$(SIGNED_DIR)" || { echo "Signing output is not writable by the current user: $(abspath $(SIGNED_DIR))"; exit 1; }
 	$(NODE_RUN) -v "$(abspath $(SIGNED_DIR)):/artifacts:rw" $(NODE_IMAGE) sh -c 'set -e; f=$$(mktemp /artifacts/.write-test.XXXXXX); rm -f "$$f"'
 	@WEB_EXT_API_KEY="$$AMO_JWT_ISSUER" WEB_EXT_API_SECRET="$$AMO_JWT_SECRET" \
