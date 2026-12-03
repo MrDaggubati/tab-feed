@@ -1,4 +1,4 @@
-const DEFAULTS = {...TABFEED_DEFAULTS, metadataEnabled: false};
+const DEFAULTS = TABFEED_DEFAULTS;
 const SYNC_DEBOUNCE_MS = 500;
 const SYNC_MAX_DELAY_MS = 2000;
 let timer = null, deadline = null, syncing = null, resync = false;
@@ -30,8 +30,6 @@ async function collect(cfg) {
   const tabs = (await browser.tabs.query({})).filter(tab => !skip(tab, cfg));
   const titles = new Map();
   const out = [];
-  const enrich = await metadataAllowed(cfg);
-  if (!enrich) resetMetadata();
   for (const t of tabs) {
     let group = '';
     if (t.groupId != null && t.groupId !== -1) {
@@ -41,8 +39,7 @@ async function collect(cfg) {
       }
       group = titles.get(t.groupId);
     }
-    out.push({title: (t.title || t.url).slice(0, 4096), url: t.url, group, category: categorize(t),
-      ...(enrich ? metadataFor(t) : {})});
+    out.push({title: (t.title || t.url).slice(0, 4096), url: t.url, group, category: categorize(t)});
   }
   return out;
 }
@@ -81,9 +78,6 @@ async function syncOnce() {
   } catch (error) {
     // Avoid logging full request URLs: they may contain the deployment token.
     await browser.storage.local.set({lastSync: {ok: false, error: 'Server sync failed. Check URL, token and connectivity.', at: Date.now()}});
-  } finally {
-    // Publish base links first; page metadata is enriched with bounded concurrency.
-    pumpMetadata();
   }
 }
 function clearScheduled() {
@@ -111,11 +105,9 @@ function schedule() {
 browser.tabs.onCreated.addListener(schedule);
 browser.tabs.onAttached.addListener(schedule);
 browser.tabs.onRemoved.addListener((id, info) => {
-  invalidateMetadata(id);
   if (!info?.isWindowClosing) schedule();
 });
 browser.tabs.onUpdated.addListener((id, change) => {
-  if ('url' in change || 'favIconUrl' in change || change.status === 'loading') invalidateMetadata(id);
   if ('url' in change || 'title' in change || 'groupId' in change || 'favIconUrl' in change || change.status === 'complete') schedule();
   if (change.status === 'complete') Promise.resolve(typeof localEnabled === 'function' ? localEnabled() : false).then(local => {if (!local) return injectQueue(id);}).catch(() => {});
 });
@@ -124,12 +116,12 @@ if (browser.tabGroups) {
   if (browser.tabGroups.onRemoved) browser.tabGroups.onRemoved.addListener(schedule);
 }
 if (browser.storage.onChanged) browser.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && ('metadataEnabled' in changes || 'serverUrl' in changes || 'token' in changes)) {
-    resetMetadata(); schedule();
+  if (area === 'local' && ('serverUrl' in changes || 'token' in changes)) {
+    schedule();
   }
 });
-if (browser.permissions.onRemoved) browser.permissions.onRemoved.addListener(() => {resetMetadata(); schedule();});
-if (browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => {resetMetadata(); schedule();});
+if (browser.permissions.onRemoved) browser.permissions.onRemoved.addListener(() => {schedule();});
+if (browser.permissions.onAdded) browser.permissions.onAdded.addListener(() => {schedule();});
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === 'tabfeed-open-queue' && sender.id === browser.runtime.id && sender.url === browser.runtime.getURL('popup.html')) return enqueueOpenQueue(msg.mode);
   if (msg === 'sync-now') return sync();
@@ -137,12 +129,24 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return browser.storage.local.get(DEFAULTS).then(cfg => authorizedQueueSender(sender, cfg, true))
       .then(tab => ({ok: Boolean(tab)})).catch(() => ({ok: false}));
   }
-  if (msg?.type === 'tabfeed-read-article') return readArticle(msg, sender);
   if (msg?.type === 'tabfeed-revisit') return enqueueNavigation(msg, sender);
   if (msg?.type === 'tabfeed-workspace') return enqueueWorkspace(msg, sender);
   if (msg?.type === 'tabfeed-burn') return enqueueBurn(msg, sender);
 });
 browser.runtime.onStartup.addListener(schedule);
-browser.runtime.onInstalled.addListener(schedule);
+// Revoke legacy broad website grants; retain only the configured server grant.
+async function revokeLegacyWebsiteAccess() {
+  const cfg = await browser.storage.local.get(DEFAULTS);
+  const server = parseWebUrl(cfg.serverUrl);
+  const keep = server ? hostPermission(server) : null;
+  const grants = await browser.permissions.getAll();
+  const origins = (grants.origins || []).filter(origin => origin !== keep);
+  if (origins.length) await browser.permissions.remove({origins});
+  if (grants.data_collection?.includes('websiteContent')) {
+    try { await browser.permissions.remove({data_collection:['websiteContent']}); } catch (_) {}
+  }
+  await browser.storage.local.remove(['metadataEnabled','previewImagesEnabled']);
+}
+browser.runtime.onInstalled.addListener(() => { revokeLegacyWebsiteAccess().catch(() => {}).finally(schedule); });
 browser.alarms.create('resync', {periodInMinutes: 5});
 browser.alarms.onAlarm.addListener(a => { if (a.name === 'resync') void sync().catch(() => {}); });

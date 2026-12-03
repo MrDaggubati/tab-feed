@@ -1,42 +1,16 @@
 /* Serialize all local writes; tab IDs are deliberately session-only. */
 let localTail=Promise.resolve();
 const transientTabs=new Map();
-function localRun(fn){const run=localTail.then(async()=>{const data=await browser.storage.local.get({localPolicy:LocalCore.defaults,localQueue:{items:{}}});const cfg={...LocalCore.defaults,...data.localPolicy};const state=data.localQueue;LocalCore.prune(state,cfg,Date.now());return fn(state,cfg);});localTail=run.catch(()=>{});return run;}
+function localRun(fn){const run=localTail.then(async()=>{const data=await browser.storage.local.get({localPolicy:LocalCore.defaults,localQueue:{items:{}}});const cfg={...LocalCore.defaults,...data.localPolicy};const state=data.localQueue;for(const item of Object.values(state.items||{}))for(const field of ["description","canonical","preview_url","author","publisher","content_type","published","modified","keywords","headings","language","preview"])delete item[field];LocalCore.prune(state,cfg,Date.now());return fn(state,cfg);});localTail=run.catch(()=>{});return run;}
 const persistLocal=state=>browser.storage.local.set({localQueue:state});
 async function localEnabled(){return (await browser.storage.local.get({deployment:TABFEED_DEFAULTS.token?'server':'local'})).deployment==='local';}
 function localEvent(fn){return localRun(async(s,c)=>{if(await localEnabled())await fn(s,c);}).catch(e=>{console.error('Tab Feed local operation failed',e.name);});}
-// Enrichment must never hold the serialized persistence queue.
-const localMetadataJobs=new Map();
-let localMetadataWorkers=0;
-function scheduleLocalMetadata(tab,key,firstSeen){
-  if(tab.id==null||tab.status!=='complete')return;
-  const job={id:tab.id,url:tab.url,favIconUrl:tab.favIconUrl||'',key,firstSeen};
-  localMetadataJobs.set(tab.id,job);
-  pumpLocalMetadata();
-}
-function pumpLocalMetadata(){
-  while(localMetadataWorkers<2&&localMetadataJobs.size){
-    const [id,job]=localMetadataJobs.entries().next().value;localMetadataJobs.delete(id);localMetadataWorkers++;
-    Promise.resolve().then(()=>readTabMetadata(job)).then(data=>{
-      if(!data)return;
-      return localEvent(async(s,c)=>{
-        const item=s.items[job.key];
-        if(c.mode==='paused'||!item||item.state==='burned'||item.url!==job.url||item.firstSeen!==job.firstSeen)return;
-        if(!await metadataAllowed(await browser.storage.local.get(DEFAULTS)))return;
-        const current=await browser.tabs.get(job.id).catch(()=>null);
-        if(!current||current.url!==job.url||current.incognito)return;
-        Object.assign(item,LocalCore.cleanMetadata(data));await persistLocal(s);
-      });
-    }).catch(()=>{}).finally(()=>{localMetadataWorkers--;pumpLocalMetadata();});
-  }
-}
 async function captureRich(s,tab,c,manual=false,source=null){
   if(skip(tab,await browser.storage.local.get(DEFAULTS)))return null;
   const group=tab.id==null?undefined:await nativeGroup(tab);
   const key=LocalCore.capture(s,{...tab,group,category:categorize(tab)},c,Date.now(),manual,source);
   if(!key)return null;
   await persistLocal(s);
-  if(s.items[key].url===tab.url)scheduleLocalMetadata(tab,key,s.items[key].firstSeen);
   return key;
 }
 function sameScope(a,b){return a.windowId===b.windowId&&a.cookieStoreId===b.cookieStoreId&&!a.incognito&&!b.incognito;}
@@ -77,7 +51,7 @@ browser.tabs.onActivated.addListener(info=>localEvent(async(s,c)=>{
     if(latest&&active?.active&&active.url===t.sourceUrl&&sameScope(latest,active)&&!latest.active&&!latest.pinned&&!(latest.groupId>=0)&&!latest.audible&&latest.url===child.url&&latest.status==='complete')await browser.tabs.remove(id);
   }
 }));
-browser.tabs.onRemoved.addListener(id=>{localMetadataJobs.delete(id);transientTabs.delete(id);for(const [k,v] of transientTabs)if(v.sourceId===id)transientTabs.delete(k);});
+browser.tabs.onRemoved.addListener(id=>{transientTabs.delete(id);for(const [k,v] of transientTabs)if(v.sourceId===id)transientTabs.delete(k);});
 async function reconcileLocal(s,c,explicit=false){
   if(c.mode==='paused'&&!explicit) return 0;
   const capturePolicy=explicit&&c.mode==='paused'?{...c,mode:'passive'}:c;
@@ -86,7 +60,7 @@ async function reconcileLocal(s,c,explicit=false){
   for(const tab of await browser.tabs.query({})){
     if(skip(tab,cfg))continue;
     const group=await nativeGroup(tab);
-    if(explicit ? await captureRich(s,tab,capturePolicy,false,transientTabs.get(tab.id)?.host) : LocalCore.capture(s,{...tab,group,category:categorize(tab),...(await metadataAllowed(cfg)?metadataFor(tab):{})},capturePolicy,Date.now(),false,transientTabs.get(tab.id)?.host))count++;
+    if(explicit ? await captureRich(s,tab,capturePolicy,false,transientTabs.get(tab.id)?.host) : LocalCore.capture(s,{...tab,group,category:categorize(tab)},capturePolicy,Date.now(),false,transientTabs.get(tab.id)?.host))count++;
   }
   await persistLocal(s);return count;
 }

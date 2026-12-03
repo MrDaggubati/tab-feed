@@ -59,12 +59,11 @@
     if(reader.dataset.url!==readerUrl){
     reader.dataset.url=readerUrl;
     const close=document.createElement('button');close.type='button';iconButton(close,'close','Close reader');close.onclick=closeReader;
-    const heading=document.createElement('div');heading.className='reader-heading';heading.append('Reader',close);
+    const heading=document.createElement('div');heading.className='reader-heading';heading.append('Preview',close);
     const content=row.querySelector('.link-content').cloneNode(true);
     const image=row.querySelector('.article-preview')?.cloneNode(true);
     const note=document.createElement('p');note.className='meta';note.textContent='Captured metadata · Open the title for the original page.';
-    const body=document.createElement('div');body.className='reader-body';body.textContent='Select Read inline to extract the article from an open page.';
-    reader.replaceChildren(heading,...(image?[image]:[]),content,note,body);
+    reader.replaceChildren(heading,...(image?[image]:[]),content,note);
     }
     reader.hidden=false;readerShell.classList.toggle('reading',!narrow.matches);
     if(narrow.matches)row.append(reader);else readerShell.append(reader);
@@ -72,7 +71,7 @@
   narrow.addEventListener('change',renderReader);
   function readerButtons(){for(const row of grid.querySelectorAll('li')){
     const actions=row.querySelector('.row-actions');if(!actions||actions.querySelector('.read-inline'))continue;
-    const b=document.createElement('button');b.type='button';b.className='read-inline';iconButton(b,'magazine','Read inline');
+    const b=document.createElement('button');b.type='button';b.className='read-inline';iconButton(b,'magazine','Preview link');
     b.onclick=()=>{const url=row.querySelector('input[name=url]')?.value;if(readerUrl===url)closeReader();else{readerUrl=url;renderReader();}};actions.prepend(b);
   }renderReader();}
   const hero=document.querySelector('.lifecycle-hero');const toolbar=document.querySelector('.toolbar');const left=document.createElement('div'),right=document.createElement('div');left.className='header-left';right.className='header-right';left.append(toolbar.querySelector('h1'),$('queue-count'));right.append(...toolbar.children);toolbar.append(left,hero,right);

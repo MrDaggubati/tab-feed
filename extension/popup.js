@@ -1,8 +1,5 @@
-const DEFAULTS = {...TABFEED_DEFAULTS, metadataEnabled: false};
+const DEFAULTS = TABFEED_DEFAULTS;
 const $ = id => document.getElementById(id);
-const WEB_ORIGINS = ['http://*/*', 'https://*/*'];
-let builtInConsent = false;
-
 function show(last) {
   if (!last) { $('status').textContent = 'Not synced yet.'; return; }
   const t = new Date(last.at).toLocaleTimeString();
@@ -10,23 +7,12 @@ function show(last) {
     ? `Last sync ${t}: ${last.count} eligible open tabs synchronized.`
     : `Last sync ${t} failed: ${last.error}`;
 }
-async function showMetadata() {
-  const cfg = await browser.storage.local.get(DEFAULTS);
-  const perms = await browser.permissions.getAll();
-  builtInConsent = Array.isArray(perms.data_collection);
-  const enabled = cfg.metadataEnabled && (!builtInConsent || perms.data_collection.includes('websiteContent')) &&
-    await browser.permissions.contains({origins: WEB_ORIGINS});
-  $('enable-metadata').disabled = enabled;
-  $('disable-metadata').disabled = !cfg.metadataEnabled;
-  $('metadata-status').textContent = enabled ? 'Metadata enabled for future captures.' : 'Metadata disabled; basic tab capture is unchanged.';
-}
 (async () => {
   const cfg = await browser.storage.local.get({...DEFAULTS, lastSync: null});
   $('serverUrl').value = cfg.serverUrl;
   $('token').value = cfg.token;
   show(cfg.lastSync);
-  await showMetadata();
-})().catch(() => {$('metadata-status').textContent = 'Unable to read metadata permission state.';});
+})().catch(() => {$('status').textContent = 'Unable to read settings.';});
 
 $('save').addEventListener('click', async () => {
   const serverUrl = $('serverUrl').value.trim();
@@ -43,35 +29,11 @@ $('save').addEventListener('click', async () => {
   show((await browser.storage.local.get('lastSync')).lastSync);
   if (!granted) $('status').textContent += ' Tab reuse and Burn-and-close are disabled: server site access was not granted.';
 });
-$('enable-metadata').addEventListener('click', async () => {
-  const request = {origins: WEB_ORIGINS};
-  if (builtInConsent) request.data_collection = ['websiteContent'];
-  try {
-    // Request directly from the user gesture, including Mozilla data consent when supported.
-    const granted = await browser.permissions.request(request);
-    await browser.storage.local.set({metadataEnabled: granted});
-    await showMetadata();
-    if (granted) await browser.runtime.sendMessage('sync-now');
-    else $('metadata-status').textContent = 'Permission not granted. Basic capture remains enabled.';
-  } catch (_) { $('metadata-status').textContent = 'Metadata permission unavailable. Basic capture remains enabled.'; }
-});
-$('disable-metadata').addEventListener('click', async () => {
-  await browser.storage.local.set({metadataEnabled: false});
-  try { await browser.permissions.remove({origins: WEB_ORIGINS}); } catch (_) {}
-  if (builtInConsent) {
-    try { await browser.permissions.remove({data_collection: ['websiteContent']}); } catch (_) {}
-  }
-  await showMetadata();
-  $('metadata-status').textContent = 'Metadata disabled. Existing saved metadata is retained. Save server settings again if tab reuse is disabled.';
-});
-
 $('open-local').onclick=async()=>{try{const result=await browser.runtime.sendMessage({type:'tabfeed-open-queue',mode:'local'});if(!result?.ok)throw Error('Unable to open workspace');}catch(e){$('deployment-status').textContent=e.message;}};
 $('save-local').onclick=async()=>{try{const [tab]=await browser.tabs.query({active:true,currentWindow:true});await browser.runtime.sendMessage({localAction:'saveTab',id:tab.id});$('deployment-status').textContent='Saved locally';}catch(e){$('deployment-status').textContent=e.message;}};
 $('use-local').onclick=async()=>{await browser.storage.local.set({deployment:'local'});$('deployment-status').textContent='Standalone mode active';};
 browser.storage.local.get({deployment:TABFEED_DEFAULTS.token?'server':'local'}).then(v=>$('deployment-status').textContent='Mode: '+v.deployment);
 
-browser.storage.local.get({previewImagesEnabled:false}).then(v=>$('preview-images').checked=v.previewImagesEnabled);
-$('preview-images').onchange=()=>browser.storage.local.set({previewImagesEnabled:$('preview-images').checked});
 
 // Use the existing local policy API; do not introduce a second collection state.
 let collectionBusy = false;

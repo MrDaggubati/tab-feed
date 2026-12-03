@@ -8,6 +8,6 @@
   ],
   "version": {
     "license": "MIT",
-    "approval_notes": "Test standalone first: load extension/manifest.json in a fresh Firefox profile, open the popup, save a non-sensitive web tab, open the local queue, verify search and protection, and enable passive or transient collection explicitly in Collection policy. Verify pause and retention. Transient visited-tab closure is separately opt-in. No server is required in standalone mode. Optional server mode and metadata enrichment remain available through the popup; see README.md and PRIVACY.md. JavaScript is directly executable source; no bundling or third-party runtime packages."
+    "approval_notes": "Test standalone first: load extension/manifest.json in a fresh Firefox profile, open the popup, save a non-sensitive web tab, open the local queue, verify search and protection, and enable passive or transient collection explicitly in Collection policy. Verify pause and retention. Transient visited-tab closure is separately opt-in. No server is required in standalone mode. Optional server mode remains available through the popup; no website content extraction is supported; see README.md and PRIVACY.md. JavaScript is directly executable source; no bundling or third-party runtime packages."
   }
 }
