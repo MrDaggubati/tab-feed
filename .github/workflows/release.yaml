@@ -100,7 +100,7 @@ jobs:
   amo-sign:
     needs: [quality, arm64]
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 30
     environment: amo-release
     permissions:
       contents: read
@@ -136,41 +136,26 @@ jobs:
                   raise SystemExit('Verified package version differs from release tag')
               archive.extractall(target)
           PYCODE
-      - name: Submit to Mozilla and retrieve signed XPI
+      - name: Submit listed extension to Mozilla
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: make client-sign CONTAINER=/usr/bin/docker AMO_CHANNEL=listed AMO_APPROVAL_TIMEOUT=18000000 SIGNED_DIR=dist/amo-release VERIFIED_SIGN_SOURCE=build/verified-extension
-      - name: Validate signed artifact and generate metadata
+        run: make client-sign CONTAINER=/usr/bin/docker AMO_CHANNEL=listed AMO_APPROVAL_TIMEOUT=0 SIGNED_DIR=dist/amo-release VERIFIED_SIGN_SOURCE=build/verified-extension
+      - name: Record Mozilla submission metadata
         run: |
           set -euo pipefail
           mkdir -p signed
-          shopt -s nullglob
-          files=(dist/amo-release/*.xpi)
-          [[ ${#files[@]} == 1 ]]
-          cp "${files[0]}" signed/tab-feed-signed.xpi
           python3 - <<'PYCODE'
-          import hashlib, json, os, zipfile
+          import hashlib, json, os
           from pathlib import Path
-          p = Path('signed/tab-feed-signed.xpi')
-          with zipfile.ZipFile(p) as z:
-              manifest = json.loads(z.read('manifest.json'))
-              assert 'v' + manifest['version'] == os.environ['GITHUB_REF_NAME']
-              assert any(n.startswith('META-INF/') and n.endswith('.rsa') for n in z.namelist()), 'Missing signature material'
-              with zipfile.ZipFile('artifacts/tab-feed-unsigned.xpi') as unsigned:
-                  def payload(archive):
-                      return {n: archive.read(n) for n in archive.namelist() if not n.endswith('/') and not n.startswith('META-INF/')}
-                  if payload(z) != payload(unsigned):
-                      raise SystemExit('Signed payload differs from verified CI package')
-          base = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
-          tag = os.environ['GITHUB_REF_NAME']
-          metadata = dict(version=manifest['version'], tag=tag, commit=os.environ['GITHUB_SHA'], channel='listed', release_url=f'{base}/releases/tag/{tag}', download_url=f'{base}/releases/download/{tag}/{p.name}', sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+          p = Path('artifacts/tab-feed-unsigned.xpi')
+          metadata = dict(version=os.environ['GITHUB_REF_NAME'][1:], tag=os.environ['GITHUB_REF_NAME'], commit=os.environ['GITHUB_SHA'], channel='listed', submission_status='submitted', review_status='not_checked', listing_url='https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/', unsigned_sha256=hashlib.sha256(p.read_bytes()).hexdigest())
           Path('signed/release-metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
           PYCODE
       - uses: actions/upload-artifact@v4
         with:
-          name: tabfeed-amo-signed
-          path: signed/
+          name: tabfeed-amo-submission
+          path: signed/release-metadata.json
           if-no-files-found: error
           retention-days: 30
       - uses: actions/download-artifact@v4
@@ -242,7 +227,7 @@ jobs:
           path: artifacts
       - uses: actions/download-artifact@v4
         with:
-          name: tabfeed-amo-signed
+          name: tabfeed-amo-submission
           path: signed
       - uses: actions/download-artifact@v4
         with:
@@ -268,10 +253,10 @@ jobs:
           printf '%s\n' "$digest" > OCI-DIGEST
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           tar -C "$RUNNER_TEMP/tabfeed-oci" -czf tabfeed-oci.tar.gz .
-          cp ../signed/tab-feed-signed.xpi ../signed/release-metadata.json ../registry/docker-index.json ../registry/DOCKER-INDEX-DIGEST ../arm64/tabfeed-arm64.tar.gz ../arm64/sbom-arm64.cdx.json .
+          cp ../signed/release-metadata.json ../registry/docker-index.json ../registry/DOCKER-INDEX-DIGEST ../arm64/tabfeed-arm64.tar.gz ../arm64/sbom-arm64.cdx.json .
           test "$(cat DOCKER-INDEX-DIGEST)" = "sha256:$(sha256sum docker-index.json | cut -d' ' -f1)"
           echo "registry-digest=$(cat DOCKER-INDEX-DIGEST)" >> "$GITHUB_OUTPUT"
-          sha256sum DOCKER-INDEX-DIGEST tabfeed-arm64.tar.gz sbom-arm64.cdx.json docker-index.json tabfeed-image.tar.gz tabfeed-oci.tar.gz tab-feed-unsigned.xpi tab-feed-signed.xpi release-metadata.json sbom.cdx.json manifest.json OCI-DIGEST > SHA256SUMS
+          sha256sum DOCKER-INDEX-DIGEST tabfeed-arm64.tar.gz sbom-arm64.cdx.json docker-index.json tabfeed-image.tar.gz tabfeed-oci.tar.gz tab-feed-unsigned.xpi release-metadata.json sbom.cdx.json manifest.json OCI-DIGEST > SHA256SUMS
       - uses: sigstore/cosign-installer@v4.1.0
       - name: Sign release checksums using GitHub OIDC
         run: cosign sign-blob --yes --bundle artifacts/SHA256SUMS.sigstore.json artifacts/SHA256SUMS
@@ -289,7 +274,6 @@ jobs:
             artifacts/docker-index.json
             artifacts/tabfeed-oci.tar.gz
             artifacts/tab-feed-unsigned.xpi
-            artifacts/tab-feed-signed.xpi
             artifacts/release-metadata.json
             artifacts/SHA256SUMS
       - name: Release OCI archive SBOM

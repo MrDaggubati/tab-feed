@@ -1,6 +1,6 @@
 # Publishing Tab Feed
 
-The release workflow submits the extension to the existing public Mozilla listing (AMO listed channel) and distributes the resulting signed XPI through GitHub Releases. The server image and existing supply-chain artifacts remain part of the release.
+The release workflow submits the extension to the existing public Mozilla listing (AMO listed channel) without waiting for review. The server image and existing supply-chain artifacts remain part of the release.
 
 ## Release flow
 
@@ -22,9 +22,7 @@ flowchart TD
   J -->|Reject| X
   J -->|Approve| K[Verify CI checksums and extract unsigned XPI]
   K --> L[Submit listed package to Mozilla]
-  L --> M{Signed XPI returned?}
-  M -->|No| N[Inspect AMO status; do not blindly resubmit]
-  M -->|Yes| O[Check signed payload; save XPI and metadata]
+  L --> O[Record submission status; no review wait]
   O --> Q[Publish and sign versioned Docker Hub index]
   Q --> P[Export OCI; checksums; Cosign; attestations]
   P --> R[Create or resume draft GitHub Release]
@@ -56,14 +54,11 @@ Open Actions, inspect the tag verification and CI reports, then approve the `amo
 
 ## Publication and recovery
 
-The signing job verifies the CI artifact checksums and extracts the verified unsigned XPI without rebuilding it. It submits through the existing Makefile using the listed channel and waits up to five hours for approval, checks the returned XPI version and signature material, compares the signed payload (excluding Mozilla signature files), and saves the XPI and release metadata as a workflow artifact. Signature material checks are not independent cryptographic Mozilla signature verification; test installation in a browser.
+The approved job verifies CI checksums, extracts the verified unsigned XPI and submits it to the listed AMO channel with `AMO_APPROVAL_TIMEOUT=0`. A successful submission is recorded in release metadata; it does not establish Mozilla approval. No signed XPI is required or distributed by GitHub. Install from [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/) after review.
 
-The approved signing job also publishes the verified AMD64 and ARM64 images as one Docker Hub index tagged `X.Y.Z`, verifies both child config digests, and signs the index with Cosign. The release job creates the existing AMD64 OCI archive, includes the ARM64 Docker archive and separate SBOM, records the registry index digest, signs checksums and attests artifacts. The AMD64 OCI archive digest is not the registry index digest. `latest` is not automatically promoted; use `make promote-latest` explicitly from the clean signed release checkout. It creates a draft GitHub Release, uploads assets, then publishes it. A failed publication job can be rerun while the signing artifact remains available (30 days; CI artifacts 14 days). An existing published release is not overwritten. If signing fails after Mozilla accepted the version, inspect the Developer Hub and recover the signed XPI before proceeding; automated recovery is not implemented. Do not blindly rerun signing or move a published tag. If registry publication fails after AMO signing, retain the signed workflow artifact and recover publication manually from the verified architecture archives. If the version tag already exists, verify its digest and signature; do not overwrite it. Automated recovery of the combined approval job is not implemented. See [container installation](container.md).
+After successful submission, the same approved job publishes the verified AMD64 and ARM64 images as a versioned Docker Hub index, verifies child config digests and signs the index with Cosign. The release job exports the AMD64 OCI archive, includes the ARM64 archive and separate SBOM, signs checksums and attests artifacts. The AMD64 OCI archive digest differs from the registry index digest. `latest` is promoted explicitly with `make promote-latest`. See [container installation](container.md).
+
+If submission or publication fails, check Developer Hub before retrying. Do not resubmit an accepted version or overwrite an immutable registry tag. Recover remaining publication manually from retained verified CI artifacts; automated partial-publication recovery is not implemented. Mozilla review does not consume runner time after submission.
 
 - [Latest release](https://github.com/MrDaggubati/tab-feed/releases/latest)
-- [Signed XPI](https://github.com/MrDaggubati/tab-feed/releases/latest/download/tab-feed-signed.xpi)
 - [Release metadata](https://github.com/MrDaggubati/tab-feed/releases/latest/download/release-metadata.json)
-
-The download links become available after a successful release. Install the signed XPI via the browser add-on manager. Verify the SHA-256 checksum against `SHA256SUMS` and follow the README for GPG tag verification. GitHub generates release notes from the tagged changes.
-
-If Mozilla review exceeds the approval timeout, stop and check Developer Hub. Do not retry submission of an accepted version. Recover the signed listed XPI and validate it against the retained CI artifact before manually completing publication. Automated delayed-review recovery is not implemented.

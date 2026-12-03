@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Tab Feed",
-  "version": "1.11.1",
+  "version": "1.11.2",
   "description": "Local-first reading queue for browser tabs; optional self-hosted feeds.",
   "permissions": [
     "tabs",
@@ -15,7 +15,6 @@
       "config.js",
       "categories.js",
       "navigation.js",
-      "metadata.js",
       "background.js",
       "local-core.js",
       "local-background.js"
@@ -36,9 +35,6 @@
       "data_collection_permissions": {
         "required": [
           "browsingActivity"
-        ],
-        "optional": [
-          "websiteContent"
         ]
       }
     }

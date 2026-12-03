@@ -55,7 +55,7 @@ flowchart TD
 
 **Install → Enable Collect → Start browsing**
 
-- Install from [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/) or download a Mozilla-signed XPI from [GitHub Releases](https://github.com/MrDaggubati/tab-feed/releases/latest), when available.
+- Install from [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/).
 - Open the Tab Feed toolbar popup and select **Open local queue**.
 - Enable **Collect**. Collection starts paused by default.
 - Optionally enable **Transient** and confirm automatic closure.
@@ -123,12 +123,12 @@ flowchart LR
 - **Revisit:** Return to useful content.
 - **Burn:** Discard links you no longer need.
 
-Standalone collection uses browser-provided URLs and titles. Queue data stays in browser-local storage by default. Optional metadata and page content access have separate privacy implications. See the [privacy policy](PRIVACY.md).
+Standalone collection uses browser-provided URLs and titles. Queue data stays in browser-local storage by default. Tab Feed does not request access to website content. See the [privacy policy](PRIVACY.md).
 
 ## Features
 
 - Persistent reading queue with automatic tab capture and categorization.
-- Search titles, URLs, groups and optional structured page metadata.
+- Search titles, URLs and groups.
 - Compact and detailed views, collapsible groups and drag-and-drop organization.
 - Revisit existing tabs without opening duplicates.
 - Close or ungroup browser tabs without removing saved links.
@@ -161,14 +161,34 @@ The server uses the Python standard library. No external database, cloud account
 
 ## Privacy and security
 
-In optional server mode, tab titles, URLs, groups and optional metadata are sent to your configured server. Private browsing tabs are excluded. Full page bodies and cookies are not collected.
+In optional server mode, tab titles, URLs and groups are sent to your configured server. Private browsing tabs are excluded. Full page bodies and cookies are not collected.
 
-- Metadata enrichment is opt-in and requires site access.
+- Tab Feed manages references to websites, not their contents. The inline preview displays saved link information only.
+- URLs and titles may themselves contain confidential information.
+- Previously collected structured metadata on a self-hosted server is not automatically deleted by an extension upgrade.
 - Keep tokens, queue URLs and generated local extension packages private.
 - The server stores data as plaintext JSON and uses a shared read/write token.
 - Use HTTPS and restricted network access for remote deployments. Do not expose the default HTTP endpoint to the internet.
 
-Tab Feed is beta software for personal use, not public multi-tenant hosting. Browser compatibility and metadata extraction are best effort.
+Tab Feed is beta software for personal use, not public multi-tenant hosting. Browser compatibility is best effort.
+
+### Browser permissions
+
+Standalone mode requires no website host access. The extension declares the following mandatory permissions:
+
+| Permission | Purpose |
+|---|---|
+| `tabs` | Read browser-provided URLs, titles and favicons; manage tabs. |
+| `tabGroups` | Preserve native browser groups. |
+| `storage` | Store the queue and preferences locally. |
+| `alarms` | Run periodic collection and retention cleanup. |
+| `cookies` | Preserve Firefox container isolation when creating tabs with `cookieStoreId`. Tab Feed does not call the cookies API. |
+
+Optional HTTP(S) host permissions are declared to support user-configured self-hosted servers. The extension requests only the configured server hostname; browser match patterns cannot restrict ports, so queue navigation also checks the exact server origin. Standalone mode does not request these permissions. Leave private-window access disabled.
+
+Mozilla's `browsingActivity` disclosure covers tab information, including URLs and titles. It does not imply external transmission. The extension no longer declares `websiteContent`, extracts page bodies or injects content extraction scripts into websites.
+
+See the [privacy policy](PRIVACY.md) for storage and synchronization details. Run `make client-test` to check the permission allowlist and content-access regression tests.
 
 ## Runtime dependencies
 
@@ -180,7 +200,7 @@ Vanilla JavaScript, HTML and CSS; browser WebExtension APIs. The optional Python
 - Release artifacts include container archives, OCI digests, CycloneDX SBOM, checksums, Sigstore signatures and build attestations.
 - Versioned AMD64 and ARM64 server images: [Docker Hub](https://hub.docker.com/r/mrdaggubati/tabfeed/tags). See [container installation](docs/container.md).
 - Unsigned release XPIs are build artifacts, not permanent browser installers.
-- [Latest signed XPI](https://github.com/MrDaggubati/tab-feed/releases/latest/download/tab-feed-signed.xpi) (available after the first automated signed release).
+- Install the signed extension from Firefox Add-ons; GitHub releases contain the verified unsigned build artifact.
 - See [Publishing and release operations](docs/publishing.md) for the approval gate, release flow and recovery procedure.
 
 ## License and maintenance
@@ -211,8 +231,8 @@ git verify-tag v0.2.0-beta.6
 
 Release artifacts include SHA-256 checksums, Sigstore signatures, SBOMs and build provenance.
 
-Standalone views include compact, detailed, magazine and flat grouped layouts with a dynamic topic filter. Optional metadata enrichment uses the existing page metadata extractor; optional preview caching is limited to same-origin raster images of at most 64 KiB. No external metadata service is used.
+Standalone views include compact, detailed, magazine and flat grouped layouts with a dynamic topic filter. The inline preview displays saved link information only. No website content extraction or external metadata service is used.
 
 ### Standalone queue development
 
-Run `make client-local` and load `dist/tab-feed-local.xpi` temporarily. The build generates the local queue shell from the existing Python queue renderer and copies the canonical `server/queue.js` and `server/queue.css`. Do not load the unbuilt source directory for local queue testing. Local collection policies are not yet applied to server synchronization. Inline article preview remains experimental and requires an accessible source page.
+Run `make client-local` and load `dist/tab-feed-local.xpi` temporarily. The build generates the local queue shell from the existing Python queue renderer and copies the canonical `server/queue.js` and `server/queue.css`. Do not load the unbuilt source directory for local queue testing. Local collection policies are not yet applied to server synchronization. Inline preview displays saved link information only. Open the original website to read its content.

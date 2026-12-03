@@ -221,26 +221,3 @@ function enqueueOpenQueue(mode) {
   navigationTail = result;
   return result;
 }
-
-// Read only an explicitly selected, already open page in the same container.
-async function readArticle(msg, sender) {
-  try {
-    const cfg = await browser.storage.local.get({...TABFEED_DEFAULTS,metadataEnabled:false});
-    const source = await authorizedQueueSender(sender,cfg,true), url = parseWebUrl(msg.url);
-    if (!source || !url || isTabFeedUrl(url.href,cfg)) return {ok:false,reason:'Unavailable page'};
-    if (!await metadataAllowed(cfg)) return {ok:false,reason:'Enable website content access in Tab Feed settings first.'};
-    const tabs=await browser.tabs.query({});
-    const target=tabs.find(t=>!t.incognito && t.cookieStoreId===source.cookieStoreId && t.status==='complete' && parseWebUrl(t.url)?.href===url.href);
-    if (!target) return {ok:false,reason:'Open the original page first, then return and retry reading.'};
-    const result=(await browser.tabs.executeScript(target.id,{file:'reader-page.js',allFrames:false,runAt:'document_idle'}))?.[0];
-    const current=await browser.tabs.get(target.id);
-    if (!current || current.incognito || current.cookieStoreId!==source.cookieStoreId || current.url!==target.url || result?.url!==target.url || !await metadataAllowed(await browser.storage.local.get({...TABFEED_DEFAULTS,metadataEnabled:false}))) return {ok:false,reason:'Page or permission changed.'};
-    const allowed=new Set(['h1','h2','h3','h4','p','li','pre','blockquote','table']);
-    let remaining=100000; const blocks=[];
-    for (const block of (Array.isArray(result.blocks)?result.blocks:[]).slice(0,500)) {
-      if (!allowed.has(block?.tag)||typeof block.text!=='string') continue;
-      const text=block.text.slice(0,Math.min(12000,remaining)); if(text) blocks.push({tag:block.tag,text}); remaining-=text.length; if(remaining<=0) break;
-    }
-    return blocks.length?{ok:true,blocks}:{ok:false,reason:'No readable article found. Open the original page.'};
-  } catch (_) {return {ok:false,reason:'Article extraction unavailable. Open the original page.'};}
-}

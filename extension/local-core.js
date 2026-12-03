@@ -15,12 +15,8 @@ const LocalCore = (() => {
   }
   function cleanMetadata(tab){
     const out={};
-    for(const [k,n] of Object.entries({description:1000,canonical:2048,preview_url:2048,author:300,publisher:300,content_type:120,published:80,modified:80,keywords:1000,headings:1000,language:40})){
-      if(typeof tab[k]!== 'string'||!tab[k].trim())continue;
-      if(['canonical','preview_url'].includes(k)&&!identity(tab[k],defaults,true))continue;
-      out[k]=tab[k].trim().slice(0,n);
-    }
-    for(const [k,n] of [['favicon',22000],['preview',88000]])if(typeof tab[k]==='string'&&tab[k].length<=n&&/^data:image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(tab[k]))out[k]=tab[k];
+    const icon=tab.favIconUrl || tab.favicon;
+    if(typeof icon==='string'&&icon.length<=22000&&/^data:image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(icon))out.favicon=icon;
     return out;
   }
   function prune(state,cfg,now) {

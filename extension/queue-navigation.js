@@ -23,26 +23,6 @@
     // Do not create duplicates on uncertain failure. The user can explicitly open a new tab.
     alert('Tab Feed could not switch tabs. Refresh the queue or use Ctrl-click to open the link in a new tab.');
   }, true);
-  // Trusted click only; no page-to-extension custom event bridge.
-  document.addEventListener('click', async event => {
-    if (!event.isTrusted || event.button !== 0) return;
-    const button=event.target.closest?.('button.read-inline');
-    if (!button) return;
-    const url=button.closest('li')?.querySelector('input[name=url]')?.value;
-    const pane=document.querySelector('.inline-reader:not([hidden])');
-    const body=pane?.querySelector('.reader-body');
-    if (!url || !body || pane.dataset.url!==url) return;
-    body.textContent='Loading article…';
-    let result;
-    try { if(await ready) result=await browser.runtime.sendMessage({type:'tabfeed-read-article',url}); } catch (_) {}
-    if (!body.isConnected || pane.hidden || pane.dataset.url!==url) return;
-    if (!result?.ok) {body.textContent=result?.reason||'Reader unavailable. Open the original page.';return;}
-    const allowed=new Set(['h1','h2','h3','h4','p','li','pre','blockquote','table']);
-    body.replaceChildren(...result.blocks.filter(b=>allowed.has(b.tag)).map(b=>{
-      const el=document.createElement(b.tag==='table'?'pre':b.tag==='li'?'p':b.tag);
-      el.textContent=b.tag==='li'?'• '+b.text:b.text;return el;
-    }));
-  });
   if (document.querySelector('meta[name="tabfeed-workspace-api"][content="1"]')) {
     let checking = false, acting = false;
     const rowUrl = row => row.querySelector('input[name=url]')?.value;
