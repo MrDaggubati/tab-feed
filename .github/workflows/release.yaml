@@ -110,7 +110,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tabfeed-build
           path: artifacts
@@ -158,7 +158,7 @@ jobs:
           path: signed/release-metadata.json
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tabfeed-arm64
           path: arm64
@@ -221,19 +221,19 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tabfeed-build
           path: artifacts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tabfeed-amo-submission
           path: signed
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tabfeed-docker-index
           path: registry
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tabfeed-arm64
           path: arm64
