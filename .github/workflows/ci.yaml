@@ -74,7 +74,7 @@ jobs:
             echo '::error::Local or generated files are tracked'
             exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:
           name: static-security-reports
@@ -135,7 +135,7 @@ jobs:
           severity: HIGH
           ignore-unfixed: true
           exit-code: '1'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:
           name: container-security-reports
@@ -151,7 +151,7 @@ jobs:
           cp reports/sbom.cdx.json artifacts/sbom.cdx.json
           (cd artifacts && sha256sum tabfeed-image.tar.gz tab-feed-unsigned.xpi sbom.cdx.json > SHA256SUMS)
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tabfeed-build
           path: artifacts/
