@@ -92,7 +92,7 @@ jobs:
           docker save "tabfeed:${GITHUB_REF_NAME#v}" | gzip -n > arm64/tabfeed-arm64.tar.gz
           cp sbom-arm64.cdx.json arm64/
           (cd arm64 && sha256sum tabfeed-arm64.tar.gz sbom-arm64.cdx.json > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tabfeed-arm64
           path: arm64/
@@ -152,7 +152,7 @@ jobs:
           metadata = dict(version=os.environ['GITHUB_REF_NAME'][1:], tag=os.environ['GITHUB_REF_NAME'], commit=os.environ['GITHUB_SHA'], channel='listed', submission_status='submitted', review_status='not_checked', listing_url='https://addons.mozilla.org/en-US/firefox/addon/7dc3379626e74e5c9c10/', unsigned_sha256=hashlib.sha256(p.read_bytes()).hexdigest())
           Path('signed/release-metadata.json').write_text(json.dumps(metadata, indent=2) + '\n')
           PYCODE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tabfeed-amo-submission
           path: signed/release-metadata.json
@@ -204,7 +204,7 @@ jobs:
           printf '%s\n' "$digest" > signed/DOCKER-INDEX-DIGEST
           cosign sign --yes "$image@$digest"
           cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yaml@$GITHUB_REF" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image@$digest"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tabfeed-docker-index
           path: |
