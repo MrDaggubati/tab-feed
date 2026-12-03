@@ -162,7 +162,7 @@ jobs:
         with:
           name: tabfeed-arm64
           path: arm64
-      - uses: sigstore/cosign-installer@v4.1.0
+      - uses: sigstore/cosign-installer@v4.1.4
       - name: Publish verified architecture images and versioned index
         env:
           DOCKER_HUB_PUBLISH_TOKEN: ${{ secrets.DOCKER_HUB_PUBLISH_TOKEN }}
@@ -257,7 +257,7 @@ jobs:
           test "$(cat DOCKER-INDEX-DIGEST)" = "sha256:$(sha256sum docker-index.json | cut -d' ' -f1)"
           echo "registry-digest=$(cat DOCKER-INDEX-DIGEST)" >> "$GITHUB_OUTPUT"
           sha256sum DOCKER-INDEX-DIGEST tabfeed-arm64.tar.gz sbom-arm64.cdx.json docker-index.json tabfeed-image.tar.gz tabfeed-oci.tar.gz tab-feed-unsigned.xpi release-metadata.json sbom.cdx.json manifest.json OCI-DIGEST > SHA256SUMS
-      - uses: sigstore/cosign-installer@v4.1.0
+      - uses: sigstore/cosign-installer@v4.1.4
       - name: Sign release checksums using GitHub OIDC
         run: cosign sign-blob --yes --bundle artifacts/SHA256SUMS.sigstore.json artifacts/SHA256SUMS
       - name: Verify release checksum signature
